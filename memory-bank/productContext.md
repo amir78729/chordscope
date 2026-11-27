@@ -1,0 +1,19 @@
+# Product Context
+
+## User and use case
+A single user runs ChordScope locally, imports a complete song, and explores where estimated chords occur in the recording.
+
+## Core workflow
+1. Import a supported audio file.
+2. Persist the original file locally.
+3. Analyze harmony, tempo, and key.
+4. Browse the waveform and chord blocks.
+5. Play, pause, seek, and click a chord to jump to its start.
+6. Review progression and voicing diagrams.
+7. Export the analysis.
+
+## Trust and UX
+- Make local-only storage visible in the interface.
+- Show analysis uncertainty; confidence is a heuristic, not a calibrated probability.
+- Preserve the source audio unchanged.
+- Do not send audio to external services.
