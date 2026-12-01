@@ -24,6 +24,7 @@ flowchart LR
 - Tauri owns desktop process lifecycle. Production should launch and supervise a packaged FastAPI sidecar bound only to loopback.
 
 ## Frontend UI
+- React Router's `BrowserRouter` maps `/` to the library/import screen, `/tracks/:trackId` to a song loaded by ID, and `*` to a 404 page. Track routes are keyed by ID so playback and pending requests clean up on navigation. API 404 responses show a missing-song page; connectivity/server failures offer retry.
 - Styling uses Tailwind CSS 4 with shadcn/ui semantic tokens (`background`, `foreground`, `card`, `sidebar`, etc.). Dark mode is enabled by the `dark` class on `<html>`.
 - Use shadcn primitives from `frontend/src/components/ui` (Button, Card, Sidebar, Badge, Alert, Slider, Tooltip, Separator, etc.) before writing custom wrappers.
 - Add new shadcn components with `npx shadcn@latest add <name>` from `frontend/`; `components.json` records the radix-nova preset and `@/*` alias.

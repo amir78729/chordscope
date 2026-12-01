@@ -66,6 +66,10 @@ npm run dev
 
 Open the Vite URL. The UI expects the API at `http://127.0.0.1:8765`.
 
+Each song has a URL at `/tracks/<song-id>`. Importing a song opens that URL; library links, browser Back/Forward, and refreshing the page restore the corresponding song from local storage. Unknown URLs and missing songs show a 404 page with a link back to the library. API connection failures show a retry action. Refresh restores the selected song, with playback paused at the start.
+
+The frontend uses React Router with browser history. Vite supports direct song URLs in development and preview; any custom web host must serve `index.html` for frontend routes such as `/tracks/<song-id>`.
+
 ### 3. Start the Tauri shell
 
 The current Tauri shell is a frontend wrapper. During development, start the API first, then run:
