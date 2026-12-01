@@ -1,16 +1,23 @@
 # Active Context
 
 ## Current state
-Initial repository scaffold created. The backend has upload, track list/detail, static audio serving, local persistence, tempo/key estimates, and chroma-template chord segmentation. The frontend has library selection, waveform playback, chord timeline seeking, current chord, and progression display. The interface is built with shadcn/ui components (Sidebar, Button, Card, Badge, Alert, Slider, Tooltip, Separator) on Tailwind CSS 4 with the default dark theme; the shadcn sidebar manages library navigation and can collapse on desktop or open as a sheet on mobile.
+The repository scaffold has upload, library, track detail, static audio serving, local persistence, tempo/key estimates, and chroma-template chord segmentation. The frontend has library selection, WaveSurfer playback, chord timeline seeking, current chord, and progression display, built with shadcn/ui on Tailwind CSS 4.
+
+A layer-separation slice is implemented on `feat/stem-separation`: `POST /tracks/{id}/stems` runs a background DSP job (HPSS + mid/side center extraction at 22.05 kHz), caches `vocals`, `drums`, `bass`, and `other` WAVs plus a manifest under the app data directory, and `GET /tracks/{id}/stems` reports progress or the cached result. The UI adds an Instrument layers card with an original/layered playback switch and per-layer mute; layered playback uses one media element per stem synchronized to a silent WaveSurfer clock.
 
 ## Known gaps
+- Trained-model separation is intentionally out of scope; DSP layers are approximate.
+- Separation is rejected above 10 minutes; no chunked long-track processing yet.
+- Per-layer volume/solo and layer export are not implemented.
+- Layered playback is drift-corrected to roughly 80 ms, not sample-accurate.
 - Add a Tauri-managed backend sidecar lifecycle and platform-specific packaging.
-- Add tests for API upload, persistence, and audio analysis.
+- Add tests for API upload, persistence, and broader audio analysis.
 - Add export endpoints/UI for TXT, CSV, PDF.
 - Add guitar and piano chord voicing diagrams.
 - Improve DSP: explicit bass-register chroma, calibrated confidence, silence/no-chord handling, key-profile robustness, and regression fixtures.
-- Add job/progress reporting for long files; current upload analysis is synchronous.
-- Add delete/rename library actions and file cleanup policy.
+- Add job/progress reporting for upload analysis; separation already has a job model.
+- Add delete/rename library actions and file/stem cleanup policy.
+- Frontend test suite and accessibility review are still missing.
 
 ## Next step
-Run backend tests and frontend typecheck/build after installing dependencies. Then implement the remaining product requirements in small vertical slices.
+Review the layer-separation branch, run the full backend and frontend checks, then continue with the remaining product requirements in small vertical slices.

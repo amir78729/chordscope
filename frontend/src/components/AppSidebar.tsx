@@ -1,4 +1,5 @@
 import { AudioLines, FolderOpen, Loader2, Music2, Plus } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -21,10 +22,9 @@ type Props = {
   selectedId?: string;
   loading: boolean;
   onImport: () => void;
-  onSelect: (track: Track) => void;
 };
 
-export default function AppSidebar({ tracks, selectedId, loading, onImport, onSelect }: Props) {
+export default function AppSidebar({ tracks, selectedId, loading, onImport }: Props) {
   return (
     <Sidebar collapsible="offcanvas">
       <SidebarHeader>
@@ -54,11 +54,12 @@ export default function AppSidebar({ tracks, selectedId, loading, onImport, onSe
               {tracks.map((track) => (
                 <SidebarMenuItem key={track.id}>
                   <SidebarMenuButton
+                    asChild
                     isActive={selectedId === track.id}
-                    onClick={() => onSelect(track)}
                     tooltip={track.original_name}
                     className="h-auto gap-2 py-2"
                   >
+                    <Link to={`/tracks/${encodeURIComponent(track.id)}`} aria-current={selectedId === track.id ? 'page' : undefined}>
                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
                       <Music2 className="size-3.5" />
                     </span>
@@ -68,6 +69,7 @@ export default function AppSidebar({ tracks, selectedId, loading, onImport, onSe
                         {track.musical_key} · {Math.round(track.bpm)} BPM
                       </span>
                     </span>
+                    </Link>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}

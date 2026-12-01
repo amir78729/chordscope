@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,57 @@ def data_root() -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "audio").mkdir(exist_ok=True)
     (root / "exports").mkdir(exist_ok=True)
+    (root / "stems").mkdir(exist_ok=True)
     return root
+
+
+def stems_root() -> Path:
+    root = data_root() / "stems"
+    root.mkdir(exist_ok=True)
+    return root
+
+
+def stems_dir(track_id: str) -> Path:
+    """Return the stem directory for a track, rejecting unsafe IDs."""
+
+    try:
+        canonical = str(uuid.UUID(track_id))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid track id") from exc
+    if canonical != track_id:
+        raise ValueError("Invalid track id")
+    return stems_root() / track_id
+
+
+def stem_manifest(track_id: str) -> dict[str, Any] | None:
+    path = stems_dir(track_id) / "manifest.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def save_stem_manifest(track_id: str, manifest: dict[str, Any]) -> None:
+    directory = stems_dir(track_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / "manifest.json"
+    temporary = target.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    temporary.replace(target)
+
+
+def remove_stem_files(track_id: str) -> None:
+    shutil.rmtree(stems_dir(track_id), ignore_errors=True)
+
+
+def track_audio_path(track_id: str) -> Path | None:
+    with connect() as db:
+        row = db.execute("SELECT stored_name FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    if row is None:
+        return None
+    return data_root() / "audio" / Path(row["stored_name"]).name
 
 
 def connect() -> sqlite3.Connection:
@@ -47,9 +99,14 @@ def save_track(track: dict[str, Any]) -> None:
         db.execute(
             "INSERT INTO tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                track["id"], track["original_name"], track["stored_name"], track["mime_type"],
-                track["analysis"]["duration"], track["analysis"]["bpm"],
-                track["analysis"]["musical_key"], json.dumps(track["analysis"]),
+                track["id"],
+                track["original_name"],
+                track["stored_name"],
+                track["mime_type"],
+                track["analysis"]["duration"],
+                track["analysis"]["bpm"],
+                track["analysis"]["musical_key"],
+                json.dumps(track["analysis"]),
                 datetime.now(timezone.utc).isoformat(),
             ),
         )
@@ -69,9 +126,12 @@ def get_track(track_id: str) -> dict[str, Any] | None:
 
 def _row_to_track(row: sqlite3.Row, include_analysis: bool) -> dict[str, Any]:
     result = {
-        "id": row["id"], "original_name": row["original_name"],
-        "duration": row["duration"], "bpm": row["bpm"],
-        "musical_key": row["musical_key"], "created_at": row["created_at"],
+        "id": row["id"],
+        "original_name": row["original_name"],
+        "duration": row["duration"],
+        "bpm": row["bpm"],
+        "musical_key": row["musical_key"],
+        "created_at": row["created_at"],
         "audio_url": f"/audio/{row['stored_name']}",
     }
     if include_analysis:

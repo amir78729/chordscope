@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import uuid
 from pathlib import Path
 
@@ -9,7 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.analysis.audio import AudioAnalysisError, analyze_audio
-from app.storage import data_root, get_track, list_tracks, save_track
+from app.stems import start_separation, stem_state
+from app.storage import data_root, get_track, list_tracks, save_track, stems_root
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
@@ -23,6 +23,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/audio", StaticFiles(directory=data_root() / "audio"), name="audio")
+app.mount("/stems", StaticFiles(directory=stems_root()), name="stems")
 
 
 @app.get("/health")
@@ -41,6 +42,21 @@ def track_detail(track_id: str) -> dict:
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return track
+
+
+@app.get("/tracks/{track_id}/stems")
+def track_stems(track_id: str) -> dict:
+    if get_track(track_id) is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return stem_state(track_id)
+
+
+@app.post("/tracks/{track_id}/stems")
+def separate_track(track_id: str) -> dict:
+    state = start_separation(track_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return state
 
 
 @app.post("/tracks")

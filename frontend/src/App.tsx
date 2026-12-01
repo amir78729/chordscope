@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import WaveSurfer from 'wavesurfer.js';
 import { AlertCircle, AudioLines, Disc3, Pause, Play, RefreshCw, Upload } from 'lucide-react';
-import { getTrack, getTracks, uploadTrack, audioUrl } from './api';
+import { getStemState, getTrack, getTracks, startStemSeparation, uploadTrack, audioUrl } from './api';
 import { formatTime } from './components/ChordTimeline';
 import ChordTimeline from './components/ChordTimeline';
 import AppSidebar from './components/AppSidebar';
+import StemMixer from './components/StemMixer';
+import NotFound from './components/NotFound';
+import { useStemPlayback } from './hooks/useStemPlayback';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,21 +24,39 @@ import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Slider } from '@/components/ui/slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import type { Track } from './types';
+import type { StemState, Track } from './types';
 
 const eyebrow = 'font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground';
 
-export default function App() {
+export default function App({ trackId }: { trackId?: string }) {
+  const navigate = useNavigate();
   const [tracks, setTracks] = useState<Track[]>([]);
   const [selected, setSelected] = useState<Track | null>(null);
+  const [trackLoading, setTrackLoading] = useState(Boolean(trackId));
+  const [trackError, setTrackError] = useState('');
+  const [trackMissing, setTrackMissing] = useState(false);
+  const [trackRetry, setTrackRetry] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [waveReady, setWaveReady] = useState(false);
+  const [stemState, setStemState] = useState<StemState | null>(null);
+  const [stemStarting, setStemStarting] = useState(false);
+  const [stemRefresh, setStemRefresh] = useState(0);
   const waveContainer = useRef<HTMLDivElement>(null);
   const wave = useRef<WaveSurfer | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  const stems = useMemo(() => stemState?.stems ?? [], [stemState]);
+  const stemPlayback = useStemPlayback(wave, stems);
+  const syncStemsRef = useRef(stemPlayback.syncStems);
+  const pauseStemsRef = useRef(stemPlayback.pauseStems);
+
+  useEffect(() => {
+    syncStemsRef.current = stemPlayback.syncStems;
+    pauseStemsRef.current = stemPlayback.pauseStems;
+  }, [stemPlayback.syncStems, stemPlayback.pauseStems]);
 
   const analysis = selected?.analysis;
   const activeChord = useMemo(
@@ -47,6 +69,24 @@ export default function App() {
   }
 
   useEffect(() => { void refreshLibrary(); }, []);
+
+  useEffect(() => {
+    if (!trackId) return;
+    let cancelled = false;
+    setTrackLoading(true);
+    setTrackError('');
+    setTrackMissing(false);
+    void getTrack(trackId).then((track) => {
+      if (cancelled) return;
+      setSelected(track);
+      setTrackMissing(track === null);
+    }).catch((err: unknown) => {
+      if (!cancelled) setTrackError(err instanceof Error ? err.message : 'Could not open song.');
+    }).finally(() => {
+      if (!cancelled) setTrackLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [trackId, trackRetry]);
 
   useEffect(() => {
     if (!selected?.audio_url || !waveContainer.current) return;
@@ -66,18 +106,48 @@ export default function App() {
     });
     wave.current = instance;
     instance.on('ready', () => setWaveReady(true));
-    instance.on('timeupdate', (time) => setCurrentTime(time));
+    instance.on('timeupdate', (time) => {
+      setCurrentTime(time);
+      syncStemsRef.current(time);
+    });
     instance.on('play', () => setPlaying(true));
     instance.on('pause', () => setPlaying(false));
-    instance.on('finish', () => setPlaying(false));
+    instance.on('finish', () => {
+      setPlaying(false);
+      pauseStemsRef.current();
+    });
     return () => { instance.destroy(); wave.current = null; };
   }, [selected?.id, selected?.audio_url]);
 
-  async function chooseTrack(track: Track) {
-    setError('');
-    try { setSelected(await getTrack(track.id)); setCurrentTime(0); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not open track'); }
-  }
+  useEffect(() => {
+    setStemState(null);
+  }, [selected?.id]);
+
+  useEffect(() => {
+    const trackId = selected?.id;
+    if (!trackId) return;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    async function check() {
+      try {
+        const next = await getStemState(trackId!);
+        if (cancelled) return;
+        setStemState(next);
+        if (next.status === 'processing') {
+          timer = window.setTimeout(() => void check(), 900);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not check layer separation.');
+      }
+    }
+
+    void check();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [selected?.id, stemRefresh]);
 
   async function handleUpload(file?: File) {
     if (!file) return;
@@ -85,17 +155,46 @@ export default function App() {
     try {
       const track = await uploadTrack(file);
       setTracks((items) => [track, ...items]);
-      setSelected(track);
+      navigate(`/tracks/${encodeURIComponent(track.id)}`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Upload failed'); }
     finally { setLoading(false); if (fileInput.current) fileInput.current.value = ''; }
   }
 
-  function togglePlayback() {
-    if (!wave.current || !waveReady) return;
-    if (wave.current.isPlaying()) wave.current.pause(); else void wave.current.play();
+  async function separateLayers() {
+    if (!selected) return;
+    setStemStarting(true); setError('');
+    try {
+      const next = await startStemSeparation(selected.id);
+      setStemState(next);
+      if (next.status === 'processing') setStemRefresh((value) => value + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start layer separation.');
+    } finally {
+      setStemStarting(false);
+    }
   }
 
-  function seek(time: number) { wave.current?.setTime(time); setCurrentTime(time); }
+  function togglePlayback() {
+    if (!wave.current || !waveReady) return;
+    if (wave.current.isPlaying()) {
+      wave.current.pause();
+      stemPlayback.pauseStems();
+      return;
+    }
+    if (selected && currentTime >= selected.duration - 0.25) {
+      wave.current.setTime(0);
+      stemPlayback.seekStems(0);
+      setCurrentTime(0);
+    }
+    stemPlayback.playStems();
+    void wave.current.play();
+  }
+
+  function seek(time: number) {
+    wave.current?.setTime(time);
+    stemPlayback.seekStems(time);
+    setCurrentTime(time);
+  }
 
   return (
     <SidebarProvider>
@@ -104,7 +203,6 @@ export default function App() {
         selectedId={selected?.id}
         loading={loading}
         onImport={() => fileInput.current?.click()}
-        onSelect={(track) => void chooseTrack(track)}
       />
       <SidebarInset>
         <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4 md:px-6">
@@ -145,7 +243,15 @@ export default function App() {
             </Alert>
           )}
 
-          {!selected ? (
+          {trackLoading ? (
+            <p role="status" className="py-16 text-center text-sm text-muted-foreground">Loading song…</p>
+          ) : trackError ? (
+            <div role="alert" className="space-y-4 py-16 text-center">
+              <h2 className="text-xl font-semibold">Could not load song</h2>
+              <p className="text-sm text-muted-foreground">{trackError} Check that the local API is running.</p>
+              <Button variant="outline" onClick={() => setTrackRetry((value) => value + 1)}>Try again</Button>
+            </div>
+          ) : trackMissing ? <NotFound track /> : !selected ? (
             <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
               <div className="mb-5 grid size-16 place-items-center rounded-2xl bg-muted text-muted-foreground">
                 <Disc3 className="size-8" />
@@ -229,6 +335,16 @@ export default function App() {
                   </div>
                 </CardContent>
               </Card>
+
+              <StemMixer
+                state={stemState}
+                mode={stemPlayback.mode}
+                muted={stemPlayback.muted}
+                starting={stemStarting}
+                onSeparate={() => void separateLayers()}
+                onModeChange={stemPlayback.setMode}
+                onToggleMute={stemPlayback.toggleMute}
+              />
 
               <Card>
                 <CardHeader className="border-b [.border-b]:pb-4">

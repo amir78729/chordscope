@@ -40,6 +40,18 @@ A desktop tool that helps one person inspect the harmony of complete songs. The 
 - Keep current-time marker, current chord, and playback position synchronized.
 - Clicking a chord block seeks to its start time.
 - Support play, pause, seek, and keyboard access.
+- Offer an original-mix / layered playback switch when cached layers exist.
+- Mute individual layers during layered playback without losing transport synchronization.
+
+### Layer separation
+
+- Run separation on demand, not automatically at import.
+- Use deterministic, local DSP only for this implementation: harmonic/percussive separation plus mid/side center extraction. A trained separation model requires separate approval.
+- Produce estimated vocals, drums, bass, and other layers for stereo sources; mono sources produce three layers without "other".
+- Cache layer files locally with a separator version and reuse them across sessions.
+- Report progress, reject tracks longer than the configured limit, and surface failures without breaking original playback.
+- Keep layered playback aligned with the waveform and chord timeline; muting a layer must not desynchronize the rest.
+- Label the result as an estimate and document bleed between layers.
 
 ### Chord voicings
 
@@ -82,7 +94,7 @@ A desktop tool that helps one person inspect the harmony of complete songs. The 
 
 ### Accuracy caveat
 
-A stereo full mix can contain several simultaneous notes and instruments. Chroma-template matching can confuse extensions, inversions, suspensions, and passing tones. Confidence must be described as a heuristic ranking score until calibrated on a representative, licensed dataset. Source separation or a trained transcription model would be a separate, explicitly approved future option; neither is part of this DSP-only scope.
+A stereo full mix can contain several simultaneous notes and instruments. Chroma-template matching can confuse extensions, inversions, suspensions, and passing tones. Confidence must be described as a heuristic ranking score until calibrated on a representative, licensed dataset. Deterministic DSP layer separation is part of the approved scope and is implemented with HPSS plus mid/side center extraction. A trained separation or transcription model remains a separate, explicitly approved future option.
 
 ## 6. Proposed data model
 
@@ -92,6 +104,8 @@ A stereo full mix can contain several simultaneous notes and instruments. Chroma
 
 `ChordSegment`: analysis_id, start_seconds, end_seconds, chord_symbol, bass_note, confidence, alternatives_json.
 
+`StemSet`: track_id, separator_version, sample_rate, created_at, and one cached WAV per layer (id, label, file).
+
 `Export`: optional export history, file path, format, created_at.
 
 ## 7. Delivery phases
@@ -99,9 +113,10 @@ A stereo full mix can contain several simultaneous notes and instruments. Chroma
 1. Foundation: local data path, DB, audio import, health endpoint, Tauri/React shell.
 2. Analysis baseline: tempo, key, chord templates, no-chord detection, segmentation, tests.
 3. Timeline: waveform, player, seeking, active chord synchronization.
-4. Musical details: progression, guitar/piano voicings, alternatives/confidence.
-5. Export: TXT, CSV, PDF.
-6. Desktop release: sidecar startup/readiness/shutdown, FFmpeg strategy, OS-specific packaging, clean-install tests.
+4. Layer separation: on-demand DSP split, cached stems, original/layered playback, per-layer mute.
+5. Musical details: progression, guitar/piano voicings, alternatives/confidence.
+6. Export: TXT, CSV, PDF.
+7. Desktop release: sidecar startup/readiness/shutdown, FFmpeg strategy, OS-specific packaging, clean-install tests.
 
 ## 8. Acceptance criteria
 
@@ -109,6 +124,8 @@ A stereo full mix can contain several simultaneous notes and instruments. Chroma
 - Unsupported/corrupt/oversized files fail with a clear message and do not leave orphaned files.
 - Playback and chord highlighting stay synchronized within an acceptable UI tolerance.
 - Clicking a chord segment seeks to its start.
+- Layer separation reports progress or a clear failure, and cached stems are reused after restart.
+- Switching between original and layered playback preserves the current position; muting one layer keeps the others synchronized.
 - Silence is not labeled as C major or another arbitrary chord.
 - Analysis shows tempo/key/progression and communicates uncertainty.
 - TXT, CSV, and PDF exports contain timestamps and chord labels.

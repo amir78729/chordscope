@@ -8,14 +8,18 @@ flowchart LR
   Tauri --> React[React + TypeScript UI]
   React -->|127.0.0.1 HTTP| API[FastAPI local API]
   API --> DSP[Librosa / NumPy / SciPy]
+  API --> Stems[Background stem jobs]
+  Stems --> DSP
   API --> DB[(SQLite metadata + analysis)]
-  API --> FS[(Local audio + exports)]
+  API --> FS[(Local audio + stems + exports)]
+  React -->|per-layer media elements| FS
 ```
 
 ## Boundaries
 - UI code calls typed API functions. It does not implement audio DSP.
-- DSP functions accept arrays/sample rates and return serializable analysis data.
-- Storage owns data-directory resolution and SQLite access.
+- DSP functions accept arrays/sample rates and return serializable analysis data. Separation returns in-memory stem arrays; the service layer owns WAV writing.
+- `app/stems.py` owns the in-memory job registry, progress, and cached-manifest lifecycle. Jobs run in daemon threads in the single local API process.
+- Storage owns data-directory resolution, SQLite access, stem directories, manifest persistence, and path validation. Track IDs are validated as UUIDs before they become paths.
 - HTTP handlers validate inputs, call analysis/storage, and map errors to HTTP responses.
 - Tauri owns desktop process lifecycle. Production should launch and supervise a packaged FastAPI sidecar bound only to loopback.
 
@@ -25,8 +29,10 @@ flowchart LR
 - Add new shadcn components with `npx shadcn@latest add <name>` from `frontend/`; `components.json` records the radix-nova preset and `@/*` alias.
 - Keep custom visualizations (waveform, chord timeline) lightweight and token-based; they are not shadcn primitives.
 - Do not add remote fonts or component CDNs. All fonts and packages are bundled locally.
+- `useStemPlayback` owns per-layer media elements, mute state, and mode transitions. WaveSurfer remains the single clock: in layers mode it plays the original at volume 0 and the hook aligns each stem to its time (80 ms tolerance).
 
 ## Persistence
 - Original audio files use generated UUID filenames, not user-provided paths.
 - SQLite stores metadata and JSON analysis output.
+- Cached stems live in `stems/<track-id>/` with a `manifest.json` containing separator version, sample rate, and public URLs. Manifest presence means "ready" across restarts.
 - `CHORDSCOPE_DATA_DIR` overrides platform-native data paths.

@@ -9,17 +9,22 @@ ChordScope is a local-first desktop music analysis application. It imports compl
 - Estimated chord labels, including common triads, seventh chords, suspended chords, extensions, and bass-informed slash-chord guesses.
 - BPM and key estimates.
 - Chord progression summary.
+- On-demand, local layer separation: estimated vocals, drums, bass, and other layers with an original/layered playback switch and per-layer mute.
 - Guitar/piano voicing views and TXT/CSV/PDF export are planned UI/product features; the starter implementation marks these as follow-up work rather than pretending they are complete.
 
 ## Architecture
 - Tauri 2: desktop shell.
 - React 19 + TypeScript + Vite + Tailwind CSS 4 + shadcn/ui: interface.
 - FastAPI: local HTTP API.
-- Librosa + NumPy + SciPy: offline audio analysis.
+- Librosa + NumPy + SciPy: offline audio analysis and deterministic layer separation.
 - SQLite: track metadata and analysis JSON.
-- Local filesystem: original audio and exports.
+- Local filesystem: original audio, cached stem WAVs, and exports.
 
 The API binds to `127.0.0.1` only. No account, cloud service, remote inference API, or LLM is used.
+
+### Layer separation
+
+`POST /tracks/{id}/stems` starts a background job and `GET /tracks/{id}/stems` reports progress or the cached result. Separation uses harmonic/percussive separation plus mid/side center extraction at 22.05 kHz; no trained model or network call is involved. Stems are cached under `stems/<track-id>/` as 16-bit WAV files, so repeat visits do not re-run the job. Tracks longer than 10 minutes are rejected with a clear message. See "Current limitations" for quality expectations.
 
 ## Requirements
 - Python 3.11+
@@ -76,12 +81,12 @@ By default, data is stored in:
 - macOS: `~/Library/Application Support/ChordScope/`
 - Linux: `$XDG_DATA_HOME/chordscope/` or `~/.local/share/chordscope/`
 
-Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored under `audio/`; SQLite is stored in `chordscope.sqlite3`.
+Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored under `audio/`, cached stems under `stems/<track-id>/`, and SQLite is stored in `chordscope.sqlite3`.
 
 ## Current limitations
 - Chord recognition is a transparent DSP baseline, not a studio-grade transcription system. Full mixes contain overlapping instruments, non-chord tones, tuning variation, and ambiguous voicings. Extensions and inversions are estimates and should be shown with confidence.
-- The first analyzer uses chroma-template matching and bass-register evidence. It does not perform source separation or instrument transcription.
-- The initial UI includes waveform playback, chord timeline, BPM/key, library, and JSON-backed analysis details. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
+- Layer separation is also a DSP estimate, not a pretrained stem model. It uses HPSS and mid/side center extraction: vocals and other centered instruments share the center layer, drum separation can smear cymbals, and the "other" layer carries wide/ambient content. Stems are cached at 22.05 kHz and are limited to 10 minutes per track. Mono sources produce three layers (no "other").
+- The initial UI includes waveform playback, chord timeline, BPM/key, library, JSON-backed analysis details, and layer playback. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
 - Tauri currently wraps the frontend. Production packaging still needs a per-platform FastAPI sidecar build and startup/health-check lifecycle. See `.agents/skills/release-packaging/SKILL.md`.
 
 ## Checks

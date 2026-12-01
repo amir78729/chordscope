@@ -11,6 +11,7 @@ ChordScope is a local-first desktop application for single users who want to ins
 - Combined waveform, synchronized playback, and chord timeline.
 - Estimate advanced chord types, including extensions and inversions/slash chords.
 - Estimate BPM and musical key; show chord progression.
+- On-demand, local layer separation with original/layered playback and per-layer mute.
 - Guitar and piano chord diagrams.
 - Export analysis as TXT, CSV, and PDF.
 - Traditional DSP only. No LLM, cloud API, account, or cloud storage.
@@ -19,4 +20,4 @@ ChordScope is a local-first desktop application for single users who want to ins
 Display chord detections as estimates with confidence. Complete mixes can make advanced harmony ambiguous. Do not imply guaranteed transcription accuracy.
 
 ## Current implementation status
-The initial scaffold includes the FastAPI upload/library/detail endpoints, local SQLite/filesystem storage, a chroma-template chord estimator, BPM/key estimation, and a React waveform/chord timeline UI. Guitar/piano diagrams, export formats, production sidecar lifecycle, and complete packaging are not yet implemented.
+The initial scaffold includes the FastAPI upload/library/detail endpoints, local SQLite/filesystem storage, a chroma-template chord estimator, BPM/key estimation, and a React waveform/chord timeline UI. A deterministic DSP layer-separation slice is implemented: cached vocals/drums/bass/other WAVs, background progress, an original/layered playback switch, and per-layer mute. Guitar/piano diagrams, export formats, production sidecar lifecycle, and complete packaging are not yet implemented. Trained-model separation is explicitly out of scope for now.

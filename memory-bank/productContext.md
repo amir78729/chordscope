@@ -9,11 +9,13 @@ A single user runs ChordScope locally, imports a complete song, and explores whe
 3. Analyze harmony, tempo, and key.
 4. Browse the waveform and chord blocks.
 5. Play, pause, seek, and click a chord to jump to its start.
-6. Review progression and voicing diagrams.
-7. Export the analysis.
+6. Optionally separate the song into estimated layers, switch between the original mix and layers, and mute individual layers.
+7. Review progression and voicing diagrams.
+8. Export the analysis.
 
 ## Trust and UX
 - Make local-only storage visible in the interface.
 - Show analysis uncertainty; confidence is a heuristic, not a calibrated probability.
+- Present separated layers as DSP estimates with bleed between parts; never imply studio-grade stems.
 - Preserve the source audio unchanged.
 - Do not send audio to external services.
