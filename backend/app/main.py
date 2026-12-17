@@ -7,14 +7,17 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.analysis.audio import AudioAnalysisError, analyze_audio
 from app.analysis.separation import STEM_LABELS
+from app.artwork import embedded_cover
 from app.stems import (
+    TrackBusyError,
+    delete_song,
     reconcile_on_startup,
     separation_methods,
     shutdown_active,
@@ -28,6 +31,7 @@ from app.storage import (
     list_tracks,
     save_track,
     stem_file_path,
+    track_audio_path,
 )
 from app.waveform import waveform_payload
 
@@ -57,7 +61,7 @@ app.add_middleware(
         "http://tauri.localhost",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["*"],
 )
 app.mount("/audio", StaticFiles(directory=data_root() / "audio"), name="audio")
@@ -79,6 +83,43 @@ def track_detail(track_id: str) -> dict:
     if track is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return track
+
+
+@app.delete("/tracks/{track_id}", status_code=204)
+def remove_track(track_id: uuid.UUID) -> Response:
+    try:
+        deleted = delete_song(str(track_id))
+    except TrackBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (OSError, ValueError):
+        logger.exception("Could not remove track %s", track_id)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Could not remove all song files. Some files may already be removed. "
+                "The library entry was kept; try deleting again."
+            ),
+        ) from None
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return Response(status_code=204)
+
+
+@app.get("/tracks/{track_id}/cover")
+def track_cover(track_id: uuid.UUID) -> Response:
+    source = track_audio_path(str(track_id))
+    if source is None or not source.is_file():
+        raise HTTPException(status_code=404, detail="Cover not found")
+    if not source.resolve().is_relative_to((data_root() / "audio").resolve()):
+        raise HTTPException(status_code=404, detail="Cover not found")
+    cover = embedded_cover(source)
+    if cover is None:
+        raise HTTPException(status_code=404, detail="Cover not found")
+    return Response(
+        content=cover,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.get("/separation-methods")

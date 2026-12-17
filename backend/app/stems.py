@@ -33,6 +33,7 @@ from app.separation.supervision import (
 )
 from app.storage import (
     canonical_identity,
+    delete_track,
     list_stem_sets,
     prune_run_staging,
     reconcile_interrupted_runs,
@@ -167,11 +168,14 @@ def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | 
 
     key = (track_id, method_id)
     with _lock:
+        # Deletion uses this same lock; do not admit work using a stale path.
+        source = track_audio_path(track_id)
+        if source is None or not source.is_file():
+            return None
         existing = _jobs.get(key)
-        if existing and existing["status"] == "processing":
-            return stem_state(track_id, method_id)
+        already_processing = bool(existing and existing["status"] == "processing")
         global _active
-        if _active is not None:
+        if not already_processing and _active is not None:
             active_track, active_method = _active
             return _state(
                 "failed",
@@ -181,15 +185,18 @@ def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | 
                 available_sets=[_public_set(item) for item in list_stem_sets(track_id)],
                 active_run={"track_id": active_track, "method_id": active_method},
             )
-        run_id = str(uuid.uuid4())
-        _active = key
-        _jobs[key] = {
-            "status": "processing",
-            "run_id": run_id,
-            "progress": None,
-            "stage": "validating",
-            "error": None,
-        }
+        if not already_processing:
+            run_id = str(uuid.uuid4())
+            _active = key
+            _jobs[key] = {
+                "status": "processing",
+                "run_id": run_id,
+                "progress": None,
+                "stage": "validating",
+                "error": None,
+            }
+    if already_processing:
+        return stem_state(track_id, method_id)
     _journal(track_id, method_id, run_id, status="processing", stage="validating")
 
     thread = threading.Thread(
@@ -200,6 +207,26 @@ def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | 
     )
     thread.start()
     return stem_state(track_id, method_id)
+
+
+class TrackBusyError(Exception):
+    """A song cannot be removed while its separation worker owns the files."""
+
+
+def delete_song(track_id: str) -> bool:
+    """Serialize deletion with separation admission and discard stale job state."""
+    with _lock:
+        if (_active is not None and _active[0] == track_id) or any(
+            key[0] == track_id and job.get("status") == "processing"
+            for key, job in _jobs.items()
+        ):
+            raise TrackBusyError(
+                "This song is being separated. Delete it after separation finishes."
+            )
+        deleted = delete_track(track_id)
+        for key in [key for key in _jobs if key[0] == track_id]:
+            del _jobs[key]
+        return deleted
 
 
 def _run(track_id: str, method_id: str, run_id: str) -> None:

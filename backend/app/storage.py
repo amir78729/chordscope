@@ -330,6 +330,44 @@ def get_track(track_id: str) -> dict[str, Any] | None:
     return _row_to_track(row, include_analysis=True) if row else None
 
 
+def delete_track(track_id: str) -> bool:
+    """Delete managed files before metadata so a failed cleanup can be retried.
+
+    The caller must exclude concurrent separation for this track. A filesystem
+    error leaves the library record in place, though some files may be removed.
+    Missing files are harmless on retry. External originals/exports are untouched.
+    """
+    directory = stems_dir(track_id)  # Validate the ID before using it as a path.
+    root = data_root().resolve()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT stored_name FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            return False
+        stored_name = row["stored_name"]
+        if Path(stored_name).name != stored_name or Path(stored_name).stem != track_id:
+            raise ValueError("Invalid stored audio filename")
+        audio = root / "audio" / stored_name
+        paths = [directory, audio]
+        for job in separation_jobs_root().iterdir():
+            if job.is_dir() and not job.is_symlink():
+                journal = read_run_journal(job.name)
+                if journal and journal.get("track_id") == track_id:
+                    paths.insert(0, job)
+        # Refuse symlinks escaping the data root, including parent directories.
+        if any(not path.resolve().is_relative_to(root) for path in paths):
+            raise ValueError("Track files must be inside the application data directory")
+        for path in paths:
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        db.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+    return True
+
+
 def _row_to_track(row: sqlite3.Row, include_analysis: bool) -> dict[str, Any]:
     result = {
         "id": row["id"],
@@ -339,6 +377,7 @@ def _row_to_track(row: sqlite3.Row, include_analysis: bool) -> dict[str, Any]:
         "musical_key": row["musical_key"],
         "created_at": row["created_at"],
         "audio_url": f"/audio/{row['stored_name']}",
+        "cover_url": f"/tracks/{row['id']}/cover",
     }
     if include_analysis:
         result["analysis"] = json.loads(row["analysis_json"])

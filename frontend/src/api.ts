@@ -15,6 +15,14 @@ export async function getTrack(id: string): Promise<Track | null> {
   return response.json() as Promise<Track>;
 }
 
+export async function deleteTrack(id: string, signal?: AbortSignal): Promise<void> {
+  const response = await fetch(`${API}/tracks/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+  // A song already removed in another window has the same desired outcome.
+  if (response.ok || response.status === 404) return;
+  const payload = await response.json().catch(() => null) as { detail?: string } | null;
+  throw new Error(payload?.detail ?? 'Could not delete this song. Try again.');
+}
+
 export async function uploadTrack(file: File): Promise<Track> {
   const body = new FormData();
   body.append('file', file);

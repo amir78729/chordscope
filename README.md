@@ -1,16 +1,23 @@
 # ChordScope
 
-ChordScope is a local-first desktop music analysis application. It imports complete songs, analyzes them with traditional digital signal processing (DSP), and displays an audio waveform with synchronized chord segments.
+ChordScope is a local-first desktop music analysis application. It imports complete
+songs, estimates tempo/key with digital signal processing (DSP), and provides
+waveform playback and local instrument-layer separation.
 
 ## Product scope
 - Import MP3, WAV, FLAC, and M4A files.
 - Persistent local audio library and analysis metadata.
-- Waveform playback with synchronized chord timeline.
-- Estimated chord labels, including common triads, seventh chords, suspended chords, extensions, and bass-informed slash-chord guesses.
+- Embedded cover artwork in the library and song header, with the original icons
+  as fallback when artwork is missing or unreadable.
+- Waveform playback and seeking.
 - BPM and key estimates.
-- Chord progression summary.
 - On-demand, local layer separation: estimated vocals, drums, bass, and other layers with an original/layered playback switch and per-layer mute.
 - Guitar/piano voicing views and TXT/CSV/PDF export are planned UI/product features; the starter implementation marks these as follow-up work rather than pretending they are complete.
+
+Chord detection and all chord displays are temporarily disabled because the
+estimates were not useful enough. New imports skip chord detection; existing saved
+analyses remain unchanged, but their chord data is not displayed. The estimator
+code is retained for future improvements.
 
 ## Architecture
 - Tauri 2: desktop shell.
@@ -106,7 +113,21 @@ npm run dev
 
 Open the Vite URL. The UI expects the API at `http://127.0.0.1:9477`.
 
+Cover artwork is read on demand from the imported audio using FFmpeg/FFprobe and
+served as a local PNG thumbnail. Existing library songs work without reimporting.
+No online artwork lookup is performed. If the file has no embedded picture,
+FFmpeg is unavailable, or loading fails, the current music/waveform icons remain.
+
 Each song has a URL at `/tracks/<song-id>`. Importing a song opens that URL; library links, browser Back/Forward, and refreshing the page restore the corresponding song from local storage. Unknown URLs and missing songs show a 404 page with a link back to the library. API connection failures show a retry action. Refresh restores the selected song, with playback paused at the start.
+
+Use **Delete song** on a song page and confirm to permanently remove its imported
+audio, analysis, saved instrument layers, and separation-job files from ChordScope.
+Playback pauses and successful deletion returns to the library. Your original
+source file, downloaded exports, and private evaluation records remain untouched.
+Deletion is blocked while that song is being separated. If file cleanup fails,
+the library entry remains so you can retry; some files may already be removed.
+The API exposes this action as `DELETE /tracks/{id}` (204 on success, 404 if
+missing, 409 during separation).
 
 The frontend uses React Router with browser history. Vite supports direct song URLs in development and preview; any custom web host must serve `index.html` for frontend routes such as `/tracks/<song-id>`.
 
@@ -130,7 +151,7 @@ Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored unde
 ## Current limitations
 - Chord recognition is a transparent DSP baseline, not a studio-grade transcription system. Full mixes contain overlapping instruments, non-chord tones, tuning variation, and ambiguous voicings. Extensions and inversions are estimates and should be shown with confidence.
 - Layer separation has two methods. The default DSP estimate uses HPSS and mid/side center extraction at 22.05 kHz: vocals and other centered instruments share the center layer, drum separation can smear cymbals, and the "other" layer carries wide/ambient content. The optional local HTDemucs prototype produces 44.1 kHz stereo layers with less cross-instrument bleed but is slower (roughly 0.4× real time on this machine), uses about 1.6 GB of RAM, carries an unresolved weights license, and still leaves artefacts. Neither method guarantees isolated stems; a near-silent vocal layer means "no isolated vocal content", not "perfect separation".
-- The initial UI includes waveform playback, chord timeline, BPM/key, library, JSON-backed analysis details, and layer playback. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
+- The current UI includes waveform playback, BPM/key, library, song deletion, and layer playback. Chord displays are temporarily removed. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
 - Tauri currently wraps the frontend. Production packaging still needs a per-platform FastAPI sidecar build and startup/health-check lifecycle. See `.agents/skills/release-packaging/SKILL.md`.
 
 ## Checks

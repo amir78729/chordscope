@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import WaveSurfer from 'wavesurfer.js';
-import { AlertCircle, AudioLines, Disc3, Pause, Play, RefreshCw, Upload } from 'lucide-react';
-import { getStemState, getTrack, getTracks, startStemSeparation, uploadTrack, audioUrl } from './api';
-import { formatTime } from './components/ChordTimeline';
-import ChordTimeline from './components/ChordTimeline';
+import { AlertCircle, AudioLines, Disc3, Pause, Play, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { deleteTrack, getStemState, getTrack, getTracks, startStemSeparation, uploadTrack, audioUrl } from './api';
+import { formatTime } from './lib/formatTime';
 import AppSidebar from './components/AppSidebar';
 import StemMixer from './components/StemMixer';
 import NotFound from './components/NotFound';
+import TrackArtwork from './components/TrackArtwork';
 import { useStemPlayback } from './hooks/useStemPlayback';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -44,6 +44,8 @@ export default function App({ trackId }: { trackId?: string }) {
   const [stemState, setStemState] = useState<StemState | null>(null);
   const [stemStarting, setStemStarting] = useState(false);
   const [stemRefresh, setStemRefresh] = useState(0);
+  const [deleting, setDeleting] = useState(false);
+  const deletion = useRef<AbortController | null>(null);
   const waveContainer = useRef<HTMLDivElement>(null);
   const wave = useRef<WaveSurfer | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -58,17 +60,12 @@ export default function App({ trackId }: { trackId?: string }) {
     pauseStemsRef.current = stemPlayback.pauseStems;
   }, [stemPlayback.syncStems, stemPlayback.pauseStems]);
 
-  const analysis = selected?.analysis;
-  const activeChord = useMemo(
-    () => analysis?.chords.find((item) => currentTime >= item.start && currentTime < item.end),
-    [analysis, currentTime],
-  );
-
   async function refreshLibrary() {
     try { setTracks(await getTracks()); } catch (err) { setError(err instanceof Error ? err.message : 'API unavailable'); }
   }
 
   useEffect(() => { void refreshLibrary(); }, []);
+  useEffect(() => () => deletion.current?.abort(), []);
 
   useEffect(() => {
     if (!trackId) return;
@@ -161,7 +158,7 @@ export default function App({ trackId }: { trackId?: string }) {
   }
 
   async function separateLayers() {
-    if (!selected) return;
+    if (!selected || deletion.current) return;
     setStemStarting(true); setError('');
     try {
       const next = await startStemSeparation(selected.id);
@@ -174,8 +171,38 @@ export default function App({ trackId }: { trackId?: string }) {
     }
   }
 
+  async function removeSong() {
+    if (!selected || deletion.current) return;
+    if (!window.confirm(
+      `Delete “${selected.original_name}”?\n\nThis permanently removes its imported audio, analysis, and saved instrument layers from ChordScope. Your original source file and downloaded files are kept.`,
+    )) return;
+    const controller = new AbortController();
+    deletion.current = controller;
+    setDeleting(true);
+    setError('');
+    wave.current?.pause();
+    stemPlayback.pauseStems();
+    try {
+      await deleteTrack(selected.id, controller.signal);
+      if (controller.signal.aborted) return;
+      setTracks((items) => items.filter((item) => item.id !== selected.id));
+      setSelected(null);
+      setStemState(null);
+      navigate('/', { replace: true });
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Could not delete this song.');
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        deletion.current = null;
+        setDeleting(false);
+      }
+    }
+  }
+
   function togglePlayback() {
-    if (!wave.current || !waveReady) return;
+    if (!wave.current || !waveReady || deletion.current) return;
     if (wave.current.isPlaying()) {
       wave.current.pause();
       stemPlayback.pauseStems();
@@ -258,7 +285,7 @@ export default function App({ trackId }: { trackId?: string }) {
               </div>
               <h2 className="text-2xl font-semibold tracking-tight">See the structure inside your music.</h2>
               <p className="mt-2 mb-6 max-w-md text-sm text-muted-foreground">
-                Import a complete song to view its waveform, estimated chords, key, and tempo.
+                Import a complete song to view its waveform, estimated key, tempo, and instrument layers.
               </p>
               <Button size="lg" onClick={() => fileInput.current?.click()}>
                 <Upload /> Import an audio file
@@ -268,30 +295,28 @@ export default function App({ trackId }: { trackId?: string }) {
           ) : (
             <div className="space-y-4">
               <section className="flex flex-wrap items-center gap-4">
-                <div className="grid size-14 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <TrackArtwork coverUrl={selected.cover_url} className="size-14 rounded-xl">
                   <AudioLines className="size-7" />
-                </div>
+                </TrackArtwork>
                 <div className="min-w-0 flex-1">
                   <p className={eyebrow}>Now analyzing</p>
                   <h2 className="truncate text-xl font-semibold tracking-tight">{selected.original_name}</h2>
                   <p className="text-xs text-muted-foreground">DSP analysis · Complete mix</p>
                 </div>
-                <Card size="sm" className="min-w-44 text-right">
-                  <CardHeader className="gap-0.5">
-                    <CardDescription className={eyebrow}>Current chord</CardDescription>
-                    <CardTitle className="text-2xl">{activeChord?.chord ?? '—'}</CardTitle>
-                    <p className="text-xs text-muted-foreground">
-                      {activeChord ? `${Math.round(activeChord.confidence * 100)}% confidence` : 'No chord at this time'}
-                    </p>
-                  </CardHeader>
-                </Card>
+                <Button
+                  variant="destructive"
+                  disabled={deleting || stemStarting || stemState?.status === 'processing'}
+                  onClick={() => void removeSong()}
+                  title={stemState?.status === 'processing' ? 'Wait for layer separation to finish' : 'Delete this song from ChordScope'}
+                >
+                  <Trash2 /> {deleting ? 'Deleting…' : 'Delete song'}
+                </Button>
               </section>
 
-              <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <Metric label="Tempo" value={`${Math.round(selected.bpm)} BPM`} />
                 <Metric label="Musical key" value={selected.musical_key} />
                 <Metric label="Duration" value={formatTime(selected.duration)} />
-                <Metric label="Chord events" value={String(analysis?.chords.length ?? 0)} />
               </section>
 
               <Card>
@@ -349,56 +374,6 @@ export default function App({ trackId }: { trackId?: string }) {
                 onSeek={seek}
               />
 
-              <Card>
-                <CardHeader className="border-b [.border-b]:pb-4">
-                  <CardDescription className={eyebrow}>Harmonic map</CardDescription>
-                  <CardTitle className="text-sm">Chord timeline</CardTitle>
-                  <CardAction>
-                    <Badge variant="secondary">{analysis?.chords.length ?? 0} segments</Badge>
-                  </CardAction>
-                </CardHeader>
-                <CardContent className="pt-4">
-                  <ChordTimeline
-                    chords={analysis?.chords ?? []}
-                    duration={selected.duration}
-                    currentTime={currentTime}
-                    onSeek={seek}
-                  />
-                  <p className="mt-3 text-xs text-muted-foreground">
-                    Select any chord block to jump to that point in the song.
-                  </p>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="border-b [.border-b]:pb-4">
-                  <CardDescription className={eyebrow}>Song structure</CardDescription>
-                  <CardTitle className="text-sm">Detected progression</CardTitle>
-                </CardHeader>
-                <CardContent className="flex flex-wrap gap-2 pt-4">
-                  {(analysis?.progression ?? []).map((chord, index) => (
-                    <Button
-                      key={`${chord}-${index}`}
-                      variant="secondary"
-                      size="sm"
-                      className="gap-2"
-                      onClick={() => {
-                        const match = analysis?.chords.find((item) => item.chord === chord);
-                        if (match) seek(match.start);
-                      }}
-                    >
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {String(index + 1).padStart(2, '0')}
-                      </span>
-                      {chord}
-                    </Button>
-                  ))}
-                </CardContent>
-              </Card>
-
-              <p className="px-1 text-xs leading-relaxed text-muted-foreground">
-                Chord labels are DSP estimates. Full mixes can make extensions and inversions ambiguous; use confidence as a guide.
-              </p>
             </div>
           )}
         </div>

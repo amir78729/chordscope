@@ -16,6 +16,7 @@ import {
   SidebarRail,
 } from '@/components/ui/sidebar';
 import type { Track } from '@/types';
+import TrackArtwork from './TrackArtwork';
 
 type Props = {
   tracks: Track[];
@@ -60,9 +61,9 @@ export default function AppSidebar({ tracks, selectedId, loading, onImport }: Pr
                     className="h-auto gap-2 py-2"
                   >
                     <Link to={`/tracks/${encodeURIComponent(track.id)}`} aria-current={selectedId === track.id ? 'page' : undefined}>
-                      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
+                      <TrackArtwork coverUrl={track.cover_url} className="size-7 rounded-md">
                         <Music2 className="size-3.5" />
-                      </span>
+                      </TrackArtwork>
                       <span className="grid min-w-0 flex-1 leading-tight">
                         <span className="truncate text-sm font-medium">{track.original_name}</span>
                         <span className="truncate text-xs text-muted-foreground">

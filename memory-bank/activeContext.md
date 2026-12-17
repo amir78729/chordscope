@@ -1,7 +1,28 @@
 # Active Context
 
 ## Current state
-The repository scaffold has upload, library, track detail, static audio serving, local persistence, tempo/key estimates, and chroma-template chord segmentation. The frontend has library selection, WaveSurfer playback, chord timeline seeking, current chord, and progression display, built with shadcn/ui on Tailwind CSS 4.
+Embedded artwork now replaces the library music icon and song-header waveform
+icon when available. `/tracks/{id}/cover` extracts attached pictures through the
+existing FFmpeg/FFprobe installation and serves a bounded PNG with browser caching.
+No new dependency, persisted image, or schema migration; existing songs receive
+`cover_url` on read. Missing/corrupt artwork or tool/load failures preserve the
+original icon layout. Artwork stays local and is deleted with the imported audio.
+
+Song pages now have a confirmed **Delete song** action backed by
+`DELETE /tracks/{id}`. It pauses playback, removes the imported copy, analysis,
+legacy/retained stems and matching separation-job directories, then returns to the
+library. Separation admission and deletion share the stem-service lock; busy songs
+return 409. File cleanup precedes the database delete, so failures retain the
+record for retry (files may be partially removed). External originals, exports,
+and private evaluations are retained. No schema migration or new dependency.
+
+Chord features are temporarily removed at the owner's request: no current-chord
+card, chord count, timeline, progression, or chord confidence messaging. New imports
+skip chord detection and retain empty `chords`/`progression` fields for compatibility.
+Existing stored analyses remain intact but their chord data is ignored by the UI.
+The dormant chord estimator and its regression tests remain available for future
+work. The current UI provides the local library, WaveSurfer playback, tempo/key
+estimates, instrument layers, and deletion, built with shadcn/ui on Tailwind CSS 4.
 
 A layer-separation slice is implemented on `feat/stem-separation`: `POST /tracks/{id}/stems` runs a background DSP job (HPSS + mid/side center extraction at 22.05 kHz), caches `vocals`, `drums`, `bass`, and `other` WAVs plus a manifest under the app data directory, and `GET /tracks/{id}/stems` reports progress or the cached result. The UI adds an Instrument layers card with an original/layered playback switch and per-layer mute; layered playback uses one media element per stem synchronized to a silent WaveSurfer clock.
 
@@ -19,7 +40,7 @@ Songs now use React Router URLs at `/tracks/:trackId`. Importing a song or selec
 - Add guitar and piano chord voicing diagrams.
 - Improve DSP: explicit bass-register chroma, calibrated confidence, silence/no-chord handling, key-profile robustness, and regression fixtures.
 - Add job/progress reporting for upload analysis; separation already has a job model.
-- Add delete/rename library actions and file/stem cleanup policy.
+- Add rename library actions; song deletion and managed audio/stem cleanup are implemented.
 - Frontend test suite and accessibility review are still missing.
 
 ## Next step
