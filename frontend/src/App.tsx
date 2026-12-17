@@ -341,9 +341,12 @@ export default function App({ trackId }: { trackId?: string }) {
                 mode={stemPlayback.mode}
                 muted={stemPlayback.muted}
                 starting={stemStarting}
+                currentTime={currentTime}
                 onSeparate={() => void separateLayers()}
                 onModeChange={stemPlayback.setMode}
                 onToggleMute={stemPlayback.toggleMute}
+                onSolo={stemPlayback.solo}
+                onSeek={seek}
               />
 
               <Card>

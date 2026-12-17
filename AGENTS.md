@@ -45,3 +45,4 @@ Build ChordScope, a local-first desktop application for analyzing complete music
 6. Run focused tests and report exact commands/results.
 7. Update docs and Memory Bank when behavior or architecture changes.
 8. Do not claim a build or test passed unless it was actually run.
+9. Shut down development servers and free the ports you started once you no longer need them. Confirm with `lsof -nP -iTCP:<port> -sTCP:LISTEN` that the UI and API ports are free, and mention what you stopped. Leave a server running only when the user asked for it to stay up.

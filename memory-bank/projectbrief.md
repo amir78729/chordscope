@@ -14,10 +14,10 @@ ChordScope is a local-first desktop application for single users who want to ins
 - On-demand, local layer separation with original/layered playback and per-layer mute.
 - Guitar and piano chord diagrams.
 - Export analysis as TXT, CSV, and PDF.
-- Traditional DSP only. No LLM, cloud API, account, or cloud storage.
+- Chord, key, and tempo analysis use traditional DSP. An optional local pretrained-separation prototype was explicitly approved on 2026-12-01; it does not change musical analysis or authorize cloud processing. No LLM, cloud API, account, or cloud storage.
 
 ## Product quality requirement
 Display chord detections as estimates with confidence. Complete mixes can make advanced harmony ambiguous. Do not imply guaranteed transcription accuracy.
 
 ## Current implementation status
-The initial scaffold includes the FastAPI upload/library/detail endpoints, local SQLite/filesystem storage, a chroma-template chord estimator, BPM/key estimation, and a React waveform/chord timeline UI. A deterministic DSP layer-separation slice is implemented: cached vocals/drums/bass/other WAVs, background progress, an original/layered playback switch, and per-layer mute. Guitar/piano diagrams, export formats, production sidecar lifecycle, and complete packaging are not yet implemented. Trained-model separation is explicitly out of scope for now.
+The initial scaffold includes the FastAPI upload/library/detail endpoints, local SQLite/filesystem storage, a chroma-template chord estimator, BPM/key estimation, and a React waveform/chord timeline UI. A deterministic DSP layer-separation slice is implemented: cached vocals/drums/bass/other WAVs, background progress, an original/layered playback switch, and per-layer mute. Guitar/piano diagrams, export formats, production sidecar lifecycle, and complete packaging are not yet implemented. Local pretrained separation is approved for a prototype and specified/planned in `specs/001-local-model-separation/`; no model-based separator is implemented or validated yet.

@@ -1,10 +1,16 @@
-"""Background layer-separation jobs and their cached results."""
+"""Background separation jobs, retained layer sets, and local worker supervision."""
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import shutil
+import subprocess
 import threading
+import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import soundfile as sf
@@ -16,159 +22,625 @@ from app.analysis.separation import (
     load_for_separation,
     separate_stems,
 )
+from app.schemas import validate_method
+from app.separation.assets import MODEL_IDENTITY
+from app.separation.protocol import is_valid_stem_id
+from app.separation.supervision import (
+    WorkerTerminated,
+    run_worker,
+    sanitized_env,
+    terminate_all,
+)
 from app.storage import (
-    get_track,
-    remove_stem_files,
-    save_stem_manifest,
-    stem_manifest,
-    stems_dir,
+    canonical_identity,
+    list_stem_sets,
+    prune_run_staging,
+    reconcile_interrupted_runs,
+    separation_jobs_root,
+    source_sha256,
     track_audio_path,
+    write_run_journal,
+    write_stem_set,
 )
 
 logger = logging.getLogger(__name__)
 
+MAX_SEPARATION_SECONDS = 600
+MAX_WORKER_RSS_BYTES = 6 * 1024**3
+MODEL_SEPARATOR_VERSION = "htdemucs6s-local-1"
 _lock = threading.Lock()
-_jobs: dict[str, dict[str, Any]] = {}
+_jobs: dict[tuple[str, str], dict[str, Any]] = {}
+_active: tuple[str, str] | None = None
 
 
-def stem_state(track_id: str) -> dict[str, Any]:
-    """Return the public separation state for a track."""
+def separation_methods() -> dict[str, Any]:
+    """Report method capabilities without importing a model or downloading assets."""
 
+    configured = os.environ.get("CHORDSCOPE_MODEL_PYTHON")
+    worker = Path(configured).expanduser() if configured else None
+    available = bool(worker and worker.is_file())
+    return {
+        "methods": [
+            {
+                "id": "dsp",
+                "label": "DSP estimate",
+                "availability": "available",
+                "reason": None,
+                "separator_version": SEPARATOR_VERSION,
+                "sample_rate": 22050,
+                "max_duration_seconds": MAX_SEPARATION_SECONDS,
+                "settings": {"sample_rate": 22050},
+            },
+            {
+                "id": "htdemucs",
+                "label": "Local model estimate (prototype)",
+                "availability": "available" if available else "unavailable",
+                "reason": None
+                if available
+                else {
+                    "code": "worker_missing",
+                    "message": (
+                        "Configure the isolated local model worker before using this prototype."
+                    ),
+                },
+                "separator_version": MODEL_SEPARATOR_VERSION,
+                "sample_rate": 44100,
+                "max_duration_seconds": MAX_SEPARATION_SECONDS,
+                "settings": {"sample_rate": 44100, "device": "cpu"},
+            },
+        ],
+        "active_run": _active_summary(),
+    }
+
+
+def stem_state(track_id: str, method_id: str = "dsp") -> dict[str, Any]:
+    """Return selected method state without hiding retained results on failure."""
+
+    validate_method(method_id)
+    sets = [_public_set(item) for item in list_stem_sets(track_id)]
     with _lock:
-        job = _jobs.get(track_id)
-        processing = bool(job and job["status"] == "processing")
-        progress = float(job.get("progress", 0.0)) if job else 0.0
-        failure = str(job["error"]) if job and job["status"] == "failed" else None
+        job = _jobs.get((track_id, method_id))
+        if job and job["status"] == "processing":
+            return _state(
+                "processing",
+                method_id=method_id,
+                progress=job.get("progress"),
+                stage=job.get("stage"),
+                run_id=job["run_id"],
+                available_sets=sets,
+            )
+        if job and job["status"] == "failed":
+            return _state(
+                "failed",
+                method_id=method_id,
+                error=job["error"],
+                error_code=job.get("error_code", "worker_failed"),
+                run_id=job["run_id"],
+                available_sets=sets,
+            )
 
-    if processing:
-        return _state("processing", progress=progress)
-
-    manifest = stem_manifest(track_id)
-    if manifest:
+    current_version = MODEL_SEPARATOR_VERSION if method_id == "htdemucs" else SEPARATOR_VERSION
+    selected = next(
+        (
+            item
+            for item in sets
+            if item["method_id"] == method_id and item.get("separator_version") == current_version
+        ),
+        None,
+    )
+    if selected:
         return _state(
             "ready",
+            method_id=method_id,
             progress=1.0,
-            stems=list(manifest.get("stems", [])),
-            separator_version=manifest.get("separator_version"),
-            sample_rate=manifest.get("sample_rate"),
-            created_at=manifest.get("created_at"),
+            stems=selected["stems"],
+            separator_version=selected["separator_version"],
+            sample_rate=selected["sample_rate"],
+            created_at=selected["created_at"],
+            set_id=selected["set_id"],
+            provenance_verified=selected["provenance_verified"],
+            available_sets=sets,
         )
+    if method_id == "htdemucs" and not _candidate_available():
+        return _state(
+            "unavailable",
+            method_id=method_id,
+            error="The local model worker is not configured.",
+            error_code="worker_missing",
+            available_sets=sets,
+        )
+    return _state("idle", method_id=method_id, available_sets=sets)
 
-    if failure is not None:
-        return _state("failed", error=failure)
-    return _state("idle")
 
+def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | None:
+    """Admit one global job or return a state describing an existing result."""
 
-def start_separation(track_id: str) -> dict[str, Any] | None:
-    """Start separation in a background thread. ``None`` means unknown track."""
-
-    track = get_track(track_id)
-    if track is None:
+    try:
+        validate_method(method_id)
+    except ValueError:
+        raise
+    source = track_audio_path(track_id)
+    if source is None or not source.is_file():
         return None
+    if method_id == "htdemucs" and not _candidate_available():
+        return stem_state(track_id, method_id)
 
-    state = stem_state(track_id)
-    if state["status"] in {"processing", "ready"}:
-        return state
-
+    key = (track_id, method_id)
     with _lock:
-        existing = _jobs.get(track_id)
+        existing = _jobs.get(key)
         if existing and existing["status"] == "processing":
-            return _state("processing", progress=float(existing.get("progress", 0.0)))
-        _jobs[track_id] = {"status": "processing", "progress": 0.01, "error": None}
+            return stem_state(track_id, method_id)
+        global _active
+        if _active is not None:
+            active_track, active_method = _active
+            return _state(
+                "failed",
+                method_id=method_id,
+                error="Another track is being separated. Try again when it finishes.",
+                error_code="busy",
+                available_sets=[_public_set(item) for item in list_stem_sets(track_id)],
+                active_run={"track_id": active_track, "method_id": active_method},
+            )
+        run_id = str(uuid.uuid4())
+        _active = key
+        _jobs[key] = {
+            "status": "processing",
+            "run_id": run_id,
+            "progress": None,
+            "stage": "validating",
+            "error": None,
+        }
+    _journal(track_id, method_id, run_id, status="processing", stage="validating")
 
     thread = threading.Thread(
         target=_run,
-        args=(track_id,),
+        args=(track_id, method_id, run_id),
         name=f"stem-separation-{track_id[:8]}",
         daemon=True,
     )
     thread.start()
-    return stem_state(track_id)
+    return stem_state(track_id, method_id)
 
 
-def _run(track_id: str) -> None:
+def _run(track_id: str, method_id: str, run_id: str) -> None:
     try:
         source = track_audio_path(track_id)
         if source is None or not source.is_file():
             raise StemSeparationError("The original audio file is missing.")
-
-        audio, sample_rate = load_for_separation(source)
-        _set_progress(track_id, 0.1)
-
-        stems = separate_stems(
-            audio,
-            sample_rate,
-            progress=lambda value: _set_progress(track_id, 0.1 + 0.75 * value),
-        )
-
-        target = stems_dir(track_id)
-        remove_stem_files(track_id)
-        target.mkdir(parents=True, exist_ok=True)
-
-        entries: list[dict[str, Any]] = []
-        for index, (stem_id, samples) in enumerate(stems.items()):
-            filename = f"{stem_id}.wav"
-            data = samples.T if samples.ndim == 2 else samples
-            sf.write(target / filename, data, sample_rate, subtype="PCM_16")
-            entries.append(
-                {
-                    "id": stem_id,
-                    "label": STEM_LABELS.get(stem_id, stem_id.title()),
-                    "file": filename,
-                    "url": f"/stems/{track_id}/{filename}",
-                }
-            )
-            _set_progress(track_id, 0.85 + 0.15 * (index + 1) / len(stems))
-
-        save_stem_manifest(
-            track_id,
-            {
-                "track_id": track_id,
-                "separator_version": SEPARATOR_VERSION,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "sample_rate": sample_rate,
-                "channels": int(audio.shape[0]),
-                "stems": entries,
-            },
-        )
-        with _lock:
-            _jobs[track_id] = {"status": "ready", "progress": 1.0, "error": None}
+        if method_id == "dsp":
+            _run_dsp(track_id, source, run_id)
+        else:
+            _run_candidate(track_id, source, run_id)
     except StemSeparationError as exc:
-        _fail(track_id, str(exc))
+        _fail(track_id, method_id, str(exc), "decode_failed")
     except Exception:
         logger.exception("Layer separation failed for track %s", track_id)
-        _fail(track_id, "Layer separation failed unexpectedly. See the local backend log.")
+        _fail(
+            track_id,
+            method_id,
+            "Layer separation failed unexpectedly. See the local backend log.",
+            "worker_failed",
+        )
+    finally:
+        with _lock:
+            global _active
+            if _active == (track_id, method_id):
+                _active = None
 
 
-def _fail(track_id: str, message: str) -> None:
-    remove_stem_files(track_id)
+def _run_dsp(track_id: str, source: Path, run_id: str) -> None:
+    _set_job(track_id, "dsp", stage="decoding", progress=0.05)
+    before_hash = source_sha256(source)
+    audio, sample_rate = load_for_separation(source)
+    _set_job(track_id, "dsp", stage="separating", progress=0.15)
+    stems = separate_stems(
+        audio,
+        sample_rate,
+        progress=lambda value: _set_job(
+            track_id, "dsp", stage="separating", progress=0.15 + 0.6 * value
+        ),
+    )
+    _set_job(track_id, "dsp", stage="writing", progress=0.78)
+    identity = {
+        "source_sha256": before_hash,
+        "method_id": "dsp",
+        "separator_version": SEPARATOR_VERSION,
+        "settings": {"sample_rate": sample_rate},
+        "runtime_fingerprint": "dsp",
+    }
+    set_id = canonical_identity(identity)
+    staging = separation_jobs_root() / run_id / "output"
+    staging.mkdir(parents=True, exist_ok=True)
+    entries: list[dict[str, Any]] = []
+    for stem_id, samples in stems.items():
+        filename = f"{stem_id}.wav"
+        output = staging / filename
+        sf.write(output, samples.T if samples.ndim == 2 else samples, sample_rate, subtype="PCM_16")
+        entries.append(
+            {
+                "id": stem_id,
+                "label": STEM_LABELS.get(stem_id, stem_id.title()),
+                "file": filename,
+                "url": f"/stems/{track_id}/sets/{set_id}/{filename}",
+            }
+        )
+    if source_sha256(source) != before_hash:
+        raise StemSeparationError("The source audio changed while separation was running.")
+    manifest = {
+        "schema_version": 2,
+        "set_id": set_id,
+        "track_id": track_id,
+        "method_id": "dsp",
+        "label": "DSP estimate",
+        "source_sha256": before_hash,
+        "separator_version": SEPARATOR_VERSION,
+        "settings": identity["settings"],
+        "runtime_fingerprint": "dsp",
+        "model_identity": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "sample_rate": sample_rate,
+        "channels": int(audio.shape[0]),
+        "frames": int(audio.shape[-1]),
+        "source_duration_seconds": audio.shape[-1] / sample_rate,
+        "shared_gain": 1.0,
+        "stems": entries,
+        "metrics": {
+            "elapsed_seconds": None,
+            "observed_peak_rss_bytes": None,
+            "sampling_interval_ms": None,
+            "output_bytes": sum(path.stat().st_size for path in staging.glob("*.wav")),
+        },
+    }
+    _set_job(track_id, "dsp", stage="verifying", progress=0.95)
+    write_stem_set(
+        track_id,
+        set_id,
+        manifest,
+        {entry["id"]: staging / entry["file"] for entry in entries},
+    )
+    shutil.rmtree(staging.parent, ignore_errors=True)
     with _lock:
-        _jobs[track_id] = {"status": "failed", "progress": 0.0, "error": message}
+        _jobs[(track_id, "dsp")] = {
+            "status": "ready",
+            "run_id": run_id,
+            "progress": 1.0,
+            "stage": None,
+        }
+    _journal(track_id, "dsp", run_id, status="ready", progress=1.0)
 
 
-def _set_progress(track_id: str, value: float) -> None:
+def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
+    """Run the isolated worker once installed; worker module owns model imports."""
+
+    before_hash = source_sha256(source)
+    python = Path(os.environ["CHORDSCOPE_MODEL_PYTHON"])
+    request = separation_jobs_root() / run_id / "request.json"
+    request.parent.mkdir(parents=True, exist_ok=True)
+    _set_job(track_id, "htdemucs", stage="decoding", progress=0.05)
+    model_source, frames = _decode_for_model(source, request.parent)
+    _set_job(track_id, "htdemucs", stage="separating", progress=None)
+    request.write_text(
+        json.dumps(
+            {"v": 1, "run_id": run_id, "track_id": track_id, "source": str(model_source)},
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
+    )
+    try:
+        result = run_worker(
+            [str(python), "-m", "app.separation.worker", "run", "--request", str(request)],
+            cwd=Path(__file__).parents[1],
+            env=sanitized_env(),
+            timeout_seconds=max(120.0, MAX_SEPARATION_SECONDS * 10),
+            max_rss_bytes=MAX_WORKER_RSS_BYTES,
+            on_event=lambda event: _handle_worker_event(track_id, event),
+        )
+    except WorkerTerminated as exc:
+        if exc.code == "out_of_memory":
+            raise StemSeparationError(
+                "Layer separation exceeded the memory limit for this machine."
+            ) from exc
+        raise StemSeparationError("Layer separation took too long and was stopped.") from exc
+    if result.returncode != 0:
+        raise StemSeparationError(
+            "The local model worker failed. Check its setup and local assets."
+        )
+    if not result.completed:
+        raise StemSeparationError("The local model worker did not report a completed run.")
+    worker_manifest = request.parent / "output" / "manifest.json"
+    if not worker_manifest.is_file() or source_sha256(source) != before_hash:
+        raise StemSeparationError("The local model worker did not publish a validated result.")
+    output = json.loads(worker_manifest.read_text())
+    entries = []
+    seen_stems: set[str] = set()
+    for entry in output.get("stems", []):
+        if not isinstance(entry, dict):
+            raise StemSeparationError("The local model worker produced invalid layers.")
+        stem_id = entry.get("id")
+        if not is_valid_stem_id(stem_id) or stem_id in seen_stems:
+            raise StemSeparationError("The local model worker produced invalid layers.")
+        seen_stems.add(stem_id)
+        filename = f"{stem_id}.wav"
+        stem_path = request.parent / "output" / filename
+        if not stem_path.is_file():
+            raise StemSeparationError("The local model worker output is incomplete.")
+        entries.append(
+            {
+                "id": stem_id,
+                "label": STEM_LABELS.get(stem_id, stem_id.replace("_", " ").title()),
+                "file": filename,
+                "url": "",
+                "bytes": stem_path.stat().st_size,
+                "sha256": source_sha256(stem_path),
+                "frames": int(sf.info(stem_path).frames),
+            }
+        )
+    if not entries:
+        raise StemSeparationError("The local model worker did not produce any layers.")
+    identity = {
+        "source_sha256": before_hash,
+        "method_id": "htdemucs",
+        "separator_version": MODEL_SEPARATOR_VERSION,
+        "settings": {"sample_rate": 44100, "device": "cpu", "shifts": 0, "overlap": 0.25},
+        "runtime_fingerprint": str(python),
+    }
+    set_id = canonical_identity(identity)
+    for entry in entries:
+        entry["url"] = f"/stems/{track_id}/sets/{set_id}/{entry['file']}"
+    _set_job(track_id, "htdemucs", stage="verifying", progress=0.95)
+    manifest = {
+        "schema_version": 2,
+        "set_id": set_id,
+        "track_id": track_id,
+        "method_id": "htdemucs",
+        "label": "Local model estimate (prototype)",
+        "source_sha256": before_hash,
+        "separator_version": MODEL_SEPARATOR_VERSION,
+        "settings": identity["settings"],
+        "runtime_fingerprint": identity["runtime_fingerprint"],
+        "model_identity": MODEL_IDENTITY,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "sample_rate": 44100,
+        "channels": 2,
+        "frames": frames,
+        "source_duration_seconds": frames / 44100,
+        "shared_gain": float(output.get("shared_gain", 1.0)),
+        "stems": entries,
+        "metrics": {
+            "elapsed_seconds": result.elapsed_seconds,
+            "observed_peak_rss_bytes": result.observed_peak_rss_bytes or None,
+            "sampling_interval_ms": result.sampling_interval_ms,
+            "output_bytes": sum(
+                (request.parent / "output" / entry["file"]).stat().st_size for entry in entries
+            ),
+        },
+    }
+    write_stem_set(
+        track_id,
+        set_id,
+        manifest,
+        {entry["id"]: request.parent / "output" / entry["file"] for entry in entries},
+    )
+    shutil.rmtree(request.parent, ignore_errors=True)
     with _lock:
-        job = _jobs.get(track_id)
+        _jobs[(track_id, "htdemucs")] = {
+            "status": "ready",
+            "run_id": run_id,
+            "progress": 1.0,
+            "stage": None,
+        }
+    _journal(track_id, "htdemucs", run_id, status="ready", progress=1.0)
+
+
+def _decode_for_model(source: Path, job_dir: Path) -> tuple[Path, int]:
+    """Decode any readable source to 44.1 kHz stereo WAV for the worker.
+
+    FFmpeg handles M4A/AAC and resampling; without it, only sources already at
+    44.1 kHz with one or two channels can be used directly.
+    """
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        target = job_dir / "model-input.wav"
+        completed = subprocess.run(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(source),
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(target),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        if completed.returncode != 0 or not target.is_file():
+            raise StemSeparationError(
+                "Could not decode this audio file for local model separation."
+            )
+        return target, int(sf.info(target).frames)
+
+    try:
+        info = sf.info(source)
+    except RuntimeError as exc:
+        raise StemSeparationError(
+            "Could not decode this audio file for local model separation."
+        ) from exc
+    if info.samplerate != 44100 or info.channels not in (1, 2):
+        raise StemSeparationError(
+            "This source needs FFmpeg to resample or downmix for local model separation."
+        )
+    return source, int(info.frames)
+
+
+def _candidate_available() -> bool:
+    configured = os.environ.get("CHORDSCOPE_MODEL_PYTHON")
+    return bool(configured and Path(configured).expanduser().is_file())
+
+
+def _set_job(track_id: str, method_id: str, *, stage: str, progress: float | None) -> None:
+    with _lock:
+        job = _jobs.get((track_id, method_id))
         if job and job["status"] == "processing":
-            job["progress"] = max(0.0, min(0.99, value))
+            job["stage"] = stage
+            job["progress"] = None if progress is None else max(0.0, min(0.99, progress))
+            run_id = job.get("run_id")
+        else:
+            return
+    _journal(track_id, method_id, run_id, status="processing", stage=stage, progress=progress)
 
 
-def _state(
-    status: str,
+def _handle_worker_event(track_id: str, event: dict[str, Any]) -> None:
+    stage = event.get("stage")
+    if event.get("event") in {"stage", "progress"} and stage:
+        _set_job(track_id, "htdemucs", stage=stage, progress=event.get("progress"))
+
+
+def _journal(
+    track_id: str,
+    method_id: str,
+    run_id: str | None,
     *,
-    progress: float = 0.0,
-    stems: list[dict[str, Any]] | None = None,
+    status: str,
+    stage: str | None = None,
+    progress: float | None = None,
     error: str | None = None,
-    separator_version: str | None = None,
-    sample_rate: int | None = None,
-    created_at: str | None = None,
-) -> dict[str, Any]:
+    error_code: str | None = None,
+) -> None:
+    if not run_id:
+        return
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        write_run_journal(
+            run_id,
+            {
+                "track_id": track_id,
+                "method_id": method_id,
+                "status": status,
+                "stage": stage,
+                "progress": progress,
+                "error": error,
+                "error_code": error_code,
+                "started_at": now if status == "processing" and stage == "validating" else None,
+                "finished_at": now if status in {"ready", "failed"} else None,
+            },
+        )
+    except OSError:
+        logger.warning("Could not write separation journal for run %s", run_id)
+
+
+def _fail(track_id: str, method_id: str, message: str, error_code: str) -> None:
+    with _lock:
+        existing = _jobs.get((track_id, method_id), {})
+        _jobs[(track_id, method_id)] = {
+            "status": "failed",
+            "run_id": existing.get("run_id"),
+            "progress": None,
+            "stage": None,
+            "error": message,
+            "error_code": error_code,
+        }
+        run_id = existing.get("run_id")
+    prune_run_staging(run_id) if run_id else None
+    _journal(track_id, method_id, run_id, status="failed", error=message, error_code=error_code)
+
+
+def reconcile_on_startup() -> list[str]:
+    """Clear staging and mark runs abandoned by a previous process."""
+
+    try:
+        interrupted = reconcile_interrupted_runs()
+    except OSError:
+        logger.exception("Could not reconcile separation journals")
+        return []
+    for run_id in interrupted:
+        logger.info("Marked interrupted separation run %s", run_id)
+    return interrupted
+
+
+def shutdown_active() -> None:
+    """Stop supervised workers so no inference outlives the API process."""
+
+    global _active
+    terminate_all()
+    with _lock:
+        active = _active
+        jobs = [(key, job) for key, job in _jobs.items() if job.get("status") == "processing"]
+        for key, job in jobs:
+            _jobs[key] = {
+                "status": "failed",
+                "run_id": job.get("run_id"),
+                "progress": None,
+                "stage": None,
+                "error": "The app stopped while this layer set was processing.",
+                "error_code": "interrupted",
+            }
+        _active = None
+    for (track_id, method_id), job in jobs:
+        _journal(
+            track_id,
+            method_id,
+            job.get("run_id"),
+            status="failed",
+            error="The app stopped while this layer set was processing.",
+            error_code="interrupted",
+        )
+    if active is not None:
+        logger.info("Stopped active separation for %s", active)
+
+
+def _active_summary() -> dict[str, str] | None:
+    with _lock:
+        if _active is None:
+            return None
+        track_id, method_id = _active
+        job = _jobs.get(_active, {})
+        return {"run_id": str(job.get("run_id", "")), "track_id": track_id, "method_id": method_id}
+
+
+def _public_set(manifest: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "set_id": manifest["set_id"],
+        "method_id": manifest["method_id"],
+        "label": manifest.get("label", "DSP estimate"),
+        "separator_version": manifest.get("separator_version", "unknown"),
+        "created_at": manifest.get("created_at"),
+        "sample_rate": manifest.get("sample_rate"),
+        "channels": manifest.get("channels"),
+        "frames": manifest.get("frames"),
+        "provenance_verified": bool(
+            manifest.get("provenance_verified", manifest.get("schema_version") == 2)
+        ),
+        "stems": manifest.get("stems", []),
+        "metrics": manifest.get("metrics"),
+    }
+
+
+def _state(status: str, *, method_id: str, **values: Any) -> dict[str, Any]:
     return {
         "status": status,
-        "progress": round(progress, 3),
-        "stems": stems or [],
-        "error": error,
-        "separator_version": separator_version,
-        "sample_rate": sample_rate,
-        "created_at": created_at,
+        "progress": values.get("progress", 0.0 if status == "ready" else None),
+        "stage": values.get("stage"),
+        "stems": values.get("stems", []),
+        "error": values.get("error"),
+        "error_code": values.get("error_code"),
+        "separator_version": values.get("separator_version"),
+        "sample_rate": values.get("sample_rate"),
+        "created_at": values.get("created_at"),
+        "method_id": method_id,
+        "run_id": values.get("run_id"),
+        "set_id": values.get("set_id"),
+        "provenance_verified": values.get("provenance_verified", False),
+        "available_sets": values.get("available_sets", []),
+        "active_run": values.get("active_run"),
     }

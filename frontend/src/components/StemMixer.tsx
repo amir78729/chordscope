@@ -1,4 +1,4 @@
-import { Layers, Loader2, Volume2, VolumeX } from 'lucide-react';
+import { Layers, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/card';
 import type { StemState } from '../types';
 import type { PlaybackMode } from '../hooks/useStemPlayback';
+import StemLayer from './StemLayer';
 
 const eyebrow = 'font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground';
 
@@ -19,9 +20,12 @@ type StemMixerProps = {
   mode: PlaybackMode;
   muted: Record<string, boolean>;
   starting: boolean;
+  currentTime: number;
   onSeparate: () => void;
   onModeChange: (mode: PlaybackMode) => void;
   onToggleMute: (id: string) => void;
+  onSolo: (id: string) => void;
+  onSeek: (time: number) => void;
 };
 
 export default function StemMixer({
@@ -29,12 +33,18 @@ export default function StemMixer({
   mode,
   muted,
   starting,
+  currentTime,
   onSeparate,
   onModeChange,
   onToggleMute,
+  onSolo,
+  onSeek,
 }: StemMixerProps) {
   const status = state?.status ?? 'loading';
-  const progress = Math.round((state?.progress ?? 0) * 100);
+  const progress = state?.progress === null || state?.progress === undefined ? null : Math.round(state.progress * 100);
+  const sampleRate = state?.sample_rate
+    ? `${Number((state.sample_rate / 1000).toFixed(2))} kHz`
+    : null;
 
   return (
     <Card>
@@ -50,12 +60,12 @@ export default function StemMixer({
               Separating
             </Badge>
           ) : (
-            <Badge variant="outline" className="font-normal">DSP estimate</Badge>
+            <Badge variant="outline" className="font-normal">Local model estimate</Badge>
           )}
         </CardAction>
       </CardHeader>
 
-      <CardContent className="space-y-4 pt-4">
+      <CardContent className="space-y-5 pt-5">
         {status === 'loading' && (
           <p className="text-sm text-muted-foreground">Checking for saved layers…</p>
         )}
@@ -63,16 +73,14 @@ export default function StemMixer({
         {status === 'idle' && (
           <div className="space-y-3">
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Split this track into estimated vocals, drums, bass, and other layers. Processing runs
-              locally and the result is cached for later visits.
+              Split this track into estimated instrument layers. Processing runs locally and the result is cached for later visits.
             </p>
             <Button onClick={onSeparate} disabled={starting}>
               {starting ? <Loader2 className="animate-spin" /> : <Layers />}
               {starting ? 'Starting…' : 'Separate layers'}
             </Button>
             <p className="text-xs text-muted-foreground">
-              A few seconds to a minute depending on track length. Uses deterministic DSP, not a
-              trained model.
+              Uses a local model estimate with possible bleed and artifacts.
             </p>
           </div>
         )}
@@ -81,24 +89,35 @@ export default function StemMixer({
           <div className="space-y-3" aria-live="polite">
             <div className="flex items-center justify-between gap-3">
               <p className="text-sm">Separating layers…</p>
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">{progress}%</span>
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">{progress === null ? state?.stage ?? 'Working' : `${progress}%`}</span>
             </div>
             <div
               role="progressbar"
               aria-label="Layer separation progress"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={progress}
+              aria-valuenow={progress ?? undefined}
               className="h-2 overflow-hidden rounded-full bg-muted"
             >
               <div
                 className="h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${progress}%` }}
+                style={{ width: `${progress ?? 12}%` }}
               />
             </div>
             <p className="text-xs text-muted-foreground">
               You can keep listening to the original mix while this runs.
             </p>
+          </div>
+        )}
+
+        {status === 'unavailable' && (
+          <div className="space-y-2" role="alert">
+            <p className="text-sm text-muted-foreground">
+              {state?.error ?? 'This local separation method is not configured.'}
+            </p>
+            {state?.available_sets.length ? (
+              <p className="text-xs text-muted-foreground">Saved layer sets remain available to play.</p>
+            ) : null}
           </div>
         )}
 
@@ -113,9 +132,9 @@ export default function StemMixer({
           </div>
         )}
 
-        {status === 'ready' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
+        {(status === 'ready' || state?.available_sets.length) && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div
                 role="group"
                 aria-label="Playback source"
@@ -145,42 +164,30 @@ export default function StemMixer({
               </p>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
-              {(state?.stems ?? []).map((stem) => {
-                const isMuted = Boolean(muted[stem.id]);
-                const disabled = mode !== 'layers';
-                return (
-                  <div
-                    key={stem.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{stem.label}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {isMuted ? 'Muted' : mode === 'layers' ? 'In the layer mix' : 'Ready'}
-                      </p>
-                    </div>
-                    <Button
-                      variant={isMuted ? 'outline' : 'ghost'}
-                      size="icon-sm"
-                      aria-pressed={isMuted}
-                      aria-label={`${isMuted ? 'Unmute' : 'Mute'} ${stem.label}`}
-                      title={`${isMuted ? 'Unmute' : 'Mute'} ${stem.label}`}
-                      disabled={disabled}
-                      onClick={() => onToggleMute(stem.id)}
-                    >
-                      {isMuted ? <VolumeX /> : <Volume2 />}
-                    </Button>
-                  </div>
-                );
-              })}
+            <div className="space-y-2.5">
+              {(state?.stems ?? []).map((stem) => (
+                <StemLayer
+                  key={stem.id}
+                  stem={stem}
+                  sampleRate={sampleRate}
+                  mode={mode}
+                  isMuted={Boolean(muted[stem.id])}
+                  currentTime={currentTime}
+                  onToggleMute={onToggleMute}
+                  onSolo={onSolo}
+                  onSeek={onSeek}
+                />
+              ))}
             </div>
 
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Layers are deterministic DSP estimates, not studio stems. Expect bleed between parts;
-              the center channel carries vocals plus any centered instruments. With every layer
-              on, the mix is reconstructed. Mono sources produce three layers.
-            </p>
+            <div className="space-y-1">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Local model layers are estimates, not isolated studio stems. Expect remaining bleed, missing detail, and artifacts.
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Downloads are the stored lossless WAV files — served directly, never re-encoded.
+              </p>
+            </div>
           </div>
         )}
       </CardContent>

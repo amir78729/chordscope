@@ -12,5 +12,12 @@ build/
 *.sqlite3
 /data/
 .env
+.env*
+*.log
+*.tmp
+*.swp
+venv/
+model-runtime/
+evaluations/
 .DS_Store
 src-tauri/target/

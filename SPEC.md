@@ -13,7 +13,7 @@ A desktop tool that helps one person inspect the harmony of complete songs. The 
 - Single user; runs locally.
 - Persistent local audio and metadata.
 - MP3, WAV, FLAC, M4A import.
-- Traditional DSP only; no LLM or cloud inference.
+- Chord, key, and tempo analysis use traditional DSP; no LLM or cloud inference. An optional private local pretrained-separation prototype was explicitly approved on 2026-12-01; see `specs/001-local-model-separation/spec.md`. This exception does not change musical analysis or the shipped default.
 
 ## 3. Functional requirements
 
@@ -46,7 +46,7 @@ A desktop tool that helps one person inspect the harmony of complete songs. The 
 ### Layer separation
 
 - Run separation on demand, not automatically at import.
-- Use deterministic, local DSP only for this implementation: harmonic/percussive separation plus mid/side center extraction. A trained separation model requires separate approval.
+- Shipped separation uses deterministic local DSP: harmonic/percussive separation plus mid/side center extraction. A separately approved optional local pretrained-separation prototype is specified and planned in `specs/001-local-model-separation/`; it is not implemented yet.
 - Produce estimated vocals, drums, bass, and other layers for stereo sources; mono sources produce three layers without "other".
 - Cache layer files locally with a separator version and reuse them across sessions.
 - Report progress, reject tracks longer than the configured limit, and surface failures without breaking original playback.
@@ -94,7 +94,7 @@ A desktop tool that helps one person inspect the harmony of complete songs. The 
 
 ### Accuracy caveat
 
-A stereo full mix can contain several simultaneous notes and instruments. Chroma-template matching can confuse extensions, inversions, suspensions, and passing tones. Confidence must be described as a heuristic ranking score until calibrated on a representative, licensed dataset. Deterministic DSP layer separation is part of the approved scope and is implemented with HPSS plus mid/side center extraction. A trained separation or transcription model remains a separate, explicitly approved future option.
+A stereo full mix can contain several simultaneous notes and instruments. Chroma-template matching can confuse extensions, inversions, suspensions, and passing tones. Confidence must be described as a heuristic ranking score until calibrated on a representative, licensed dataset. Deterministic DSP layer separation is implemented with HPSS plus mid/side center extraction. An optional local pretrained-separation prototype is approved and planned; trained transcription and model-based musical analysis remain outside that exception. Neither approach guarantees perfect isolation.
 
 ## 6. Proposed data model
 

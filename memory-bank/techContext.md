@@ -19,10 +19,17 @@
 - Costs roughly 0.08x realtime once warm (measured 30 s of stereo audio in ~2.3 s), plus WAV writing. Separation is capped at 10 minutes per track.
 - Jobs are daemon threads plus an in-memory status map. This assumes the usual single-process local API; running multiple workers would need a shared job store.
 - Cached results: `stems/<track-id>/{vocals,drums,bass,other}.wav` and `manifest.json`.
+- Layer downloads reuse the existing stem media URL with `?download=1`. The API serves the stored WAV byte-for-byte with `Content-Disposition: attachment` and a sanitized `<song> - <layer>.wav` filename; no transcoding is involved.
+
+## Planned local model prototype (not installed)
+- Design artifacts: `specs/001-local-model-separation/`. Approved scope is optional private pretrained separation only; musical analysis stays in the unchanged backend environment.
+- Candidate: official Demucs 4.1.0 / single HTDemucs safetensors, explicit checksum-pinned installation and direct local loading; no inference-time model download. Code is MIT; upstream explicitly leaves weight licensing unclear, so distribution is not cleared.
+- Proposed worker: separate native Python 3.11 CPU environment, Torch 2.8.0, NumPy 2.2.6, 44.1 kHz stereo output, 7.8 s segments/25% overlap/shifts=0, one active run. Full lock/import/runtime/quality checks remain pending.
+- API will supervise a JSONL subprocess; immutable identified sets preserve legacy DSP files and completed candidate results. Private staging and evaluations remain outside public media mounts. No implementation has changed yet.
 
 ## Local development ports
-- Vite: `127.0.0.1:5173`
-- FastAPI: `127.0.0.1:8765`
+- Vite: `127.0.0.1:9441`
+- FastAPI: `127.0.0.1:9477`
 
 ## Audio decoding
 Install FFmpeg and make it available on PATH for broad codec support. Decoder behavior can vary by OS and package build.

@@ -39,6 +39,8 @@ STEM_LABELS: dict[str, str] = {
     "drums": "Drums",
     "bass": "Bass",
     "other": "Other",
+    "guitar": "Guitar",
+    "piano": "Piano",
 }
 
 ProgressCallback = Callable[[float], None]

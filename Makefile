@@ -1,11 +1,16 @@
 # ChordScope local development tasks.
 #
 # make dev          Start the FastAPI backend and the Vite frontend together.
-# make dev-backend  Start only the API (http://127.0.0.1:8765).
-# make dev-frontend Start only the Vite UI (http://127.0.0.1:5173).
+# make dev-backend  Start only the API (http://127.0.0.1:9477).
+# make dev-frontend Start only the Vite UI (http://127.0.0.1:9441).
 # make setup        Create the backend venv and install backend/frontend deps.
 
 SHELL := /bin/bash
+
+# Optional machine-local overrides (gitignored), e.g. a model worker interpreter:
+#   CHORDSCOPE_MODEL_PYTHON=/path/to/model-runtime/htdemucs-py311/bin/python
+-include .env.local
+export CHORDSCOPE_MODEL_PYTHON
 
 BACKEND_DIR := backend
 FRONTEND_DIR := frontend
@@ -13,8 +18,8 @@ VENV_DIR := $(BACKEND_DIR)/.venv
 PYTHON ?= python3
 VENV_PYTHON := $(abspath $(VENV_DIR))/bin/python
 API_HOST ?= 127.0.0.1
-API_PORT ?= 8765
-FRONTEND_PORT ?= 5173
+API_PORT ?= 9477
+FRONTEND_PORT ?= 9441
 
 .DEFAULT_GOAL := help
 .PHONY: help setup install install-backend install-frontend dev dev-backend dev-frontend

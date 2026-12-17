@@ -1,4 +1,5 @@
 import time
+from urllib.parse import unquote
 
 import numpy as np
 import pytest
@@ -59,16 +60,40 @@ def test_separation_reports_progress_and_caches_stems(client, tmp_path) -> None:
     assert state["separator_version"]
     assert state["sample_rate"] == 22050
 
-    stem_dir = tmp_path / "stems" / track["id"]
+    stem_dir = tmp_path / "stems" / track["id"] / "sets" / state["set_id"]
     for stem in state["stems"]:
         stored = stem_dir / stem["file"]
         assert stored.is_file()
         assert stored.stat().st_size > 0
-        assert stem["url"] == f"/stems/{track['id']}/{stem['file']}"
+        assert stem["url"] == f"/stems/{track['id']}/sets/{state['set_id']}/{stem['file']}"
 
     cached = client.get(f"/tracks/{track['id']}/stems").json()
     assert cached["status"] == "ready"
     assert cached["stems"] == state["stems"]
+
+
+def test_layer_download_is_lossless_attachment(client, tmp_path) -> None:
+    song = tmp_path / "My Song.wav"
+    _write_song(song)
+    track = _upload(client, song)
+    client.post(f"/tracks/{track['id']}/stems")
+    state = _wait_for_completion(client, track["id"])
+    assert state["status"] == "ready"
+
+    for stem in state["stems"]:
+        streamed = client.get(stem["url"])
+        assert streamed.status_code == 200
+        assert "content-disposition" not in streamed.headers
+        assert streamed.headers["content-type"].startswith("audio/wav")
+
+        downloaded = client.get(f"{stem['url']}?download=1")
+        assert downloaded.status_code == 200
+        assert downloaded.headers["content-type"].startswith("audio/wav")
+        disposition = unquote(downloaded.headers["content-disposition"])
+        assert disposition.startswith("attachment")
+        assert f"My Song - {stem['label']}.wav" in disposition
+        # The byte-identical WAV is served, not a transcoded copy.
+        assert downloaded.content == streamed.content
 
 
 def test_ready_manifest_survives_job_state_reset(client, tmp_path) -> None:

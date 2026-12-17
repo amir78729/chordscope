@@ -6,8 +6,11 @@ import shutil
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+
+from app.separation.protocol import is_valid_stem_id
 
 
 def data_root() -> Path:
@@ -45,6 +48,143 @@ def stems_dir(track_id: str) -> Path:
     return stems_root() / track_id
 
 
+def separation_jobs_root() -> Path:
+    root = data_root() / "separation-jobs"
+    root.mkdir(exist_ok=True)
+    return root
+
+
+def evaluations_root() -> Path:
+    root = data_root() / "evaluations"
+    root.mkdir(exist_ok=True)
+    return root
+
+
+def model_root() -> Path:
+    root = data_root() / "models"
+    root.mkdir(exist_ok=True)
+    return root
+
+
+def source_sha256(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def canonical_identity(identity: dict[str, Any]) -> str:
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return sha256(encoded.encode()).hexdigest()
+
+
+def stem_set_dir(track_id: str, set_id: str) -> Path:
+    if len(set_id) != 64 or any(char not in "0123456789abcdef" for char in set_id):
+        raise ValueError("Invalid stem set id")
+    return stems_dir(track_id) / "sets" / set_id
+
+
+def write_stem_set(
+    track_id: str, set_id: str, manifest: dict[str, Any], files: dict[str, Path]
+) -> Path:
+    """Atomically publish a fully validated v2 set without touching older sets."""
+
+    required = {entry.get("id") for entry in manifest.get("stems", [])}
+    if (
+        required != set(files)
+        or not required
+        or not all(is_valid_stem_id(stem_id) for stem_id in required)
+    ):
+        raise ValueError("Stem manifest and files do not match")
+    target = stem_set_dir(track_id, set_id)
+    if target.is_dir():
+        return target
+    staging = separation_jobs_root() / f"publish-{uuid.uuid4()}"
+    staging.mkdir(parents=True)
+    try:
+        for stem_id, source in files.items():
+            if not source.is_file():
+                raise ValueError("Stem output is missing")
+            destination = staging / f"{stem_id}.wav"
+            shutil.copyfile(source, destination)
+            if destination.stat().st_size == 0:
+                raise ValueError("Stem output is empty")
+        (staging / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging.replace(target)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return target
+
+
+def stem_set_manifest(track_id: str, set_id: str) -> dict[str, Any] | None:
+    path = stem_set_dir(track_id, set_id) / "manifest.json"
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
+        return None
+    if manifest.get("set_id") != set_id or manifest.get("track_id") != track_id:
+        return None
+    stems = manifest.get("stems")
+    if not isinstance(stems, list) or not stems:
+        return None
+    seen: set[str] = set()
+    for entry in stems:
+        if not isinstance(entry, dict):
+            return None
+        stem_id = entry.get("id")
+        filename = entry.get("file")
+        if not is_valid_stem_id(stem_id) or stem_id in seen or filename != f"{stem_id}.wav":
+            return None
+        seen.add(stem_id)
+        if not (path.parent / filename).is_file():
+            return None
+    return manifest
+
+
+def list_stem_sets(track_id: str) -> list[dict[str, Any]]:
+    directory = stems_dir(track_id) / "sets"
+    found: list[dict[str, Any]] = []
+    if directory.is_dir():
+        for child in directory.iterdir():
+            if child.is_dir() and (manifest := stem_set_manifest(track_id, child.name)):
+                found.append(manifest)
+    legacy = stem_manifest(track_id)
+    if legacy:
+        found.append(
+            {
+                "set_id": "legacy-dsp",
+                "track_id": track_id,
+                "method_id": "dsp",
+                "label": "Legacy DSP estimate",
+                "separator_version": legacy.get("separator_version", "legacy"),
+                "created_at": legacy.get("created_at"),
+                "sample_rate": legacy.get("sample_rate"),
+                "channels": legacy.get("channels"),
+                "frames": None,
+                "provenance_verified": False,
+                "stems": legacy.get("stems", []),
+                "metrics": None,
+            }
+        )
+    return sorted(found, key=lambda item: item.get("created_at") or "", reverse=True)
+
+
+def stem_file_path(track_id: str, set_id: str | None, stem_id: str) -> Path | None:
+    if not is_valid_stem_id(stem_id):
+        return None
+    if set_id is None:
+        candidate = stems_dir(track_id) / f"{stem_id}.wav"
+        return candidate if candidate.is_file() else None
+    manifest = stem_set_manifest(track_id, set_id)
+    if manifest is None or stem_id not in {entry["id"] for entry in manifest["stems"]}:
+        return None
+    candidate = stem_set_dir(track_id, set_id) / f"{stem_id}.wav"
+    return candidate if candidate.is_file() else None
+
+
 def stem_manifest(track_id: str) -> dict[str, Any] | None:
     path = stems_dir(track_id) / "manifest.json"
     try:
@@ -74,6 +214,72 @@ def track_audio_path(track_id: str) -> Path | None:
     if row is None:
         return None
     return data_root() / "audio" / Path(row["stored_name"]).name
+
+
+def run_journal_path(run_id: str) -> Path:
+    return separation_jobs_root() / run_id / "state.json"
+
+
+def write_run_journal(run_id: str, payload: dict[str, Any]) -> None:
+    path = run_journal_path(run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {**payload, "run_id": run_id, "updated_at": datetime.now(timezone.utc).isoformat()}
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def read_run_journal(run_id: str) -> dict[str, Any] | None:
+    try:
+        return json.loads(run_journal_path(run_id).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def prune_run_staging(run_id: str) -> None:
+    """Remove only the transient artifacts of one run, never published sets."""
+
+    directory = separation_jobs_root() / run_id
+    if not directory.is_dir():
+        return
+    for transient in ("output", "model-input.wav"):
+        target = directory / transient
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.is_file():
+            target.unlink(missing_ok=True)
+
+
+def reconcile_interrupted_runs() -> list[str]:
+    """Mark abandoned processing journals interrupted and clear their staging."""
+
+    interrupted: list[str] = []
+    root = separation_jobs_root()
+    for child in root.iterdir() if root.is_dir() else []:
+        if not child.is_dir():
+            continue
+        journal = read_run_journal(child.name)
+        if journal is None:
+            # Directory without a journal cannot be resumed; drop its staging only.
+            prune_run_staging(child.name)
+            continue
+        if journal.get("status") != "processing":
+            continue
+        prune_run_staging(child.name)
+        write_run_journal(
+            child.name,
+            {
+                **journal,
+                "status": "failed",
+                "stage": None,
+                "progress": None,
+                "error_code": "interrupted",
+                "error": "The app stopped while this layer set was processing.",
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        interrupted.append(child.name)
+    return interrupted
 
 
 def connect() -> sqlite3.Connection:

@@ -9,5 +9,8 @@ export default defineConfig({
     alias: { '@': path.resolve(__dirname, './src') },
   },
   clearScreen: false,
-  server: { strictPort: true, port: 5173 },
+  server: {
+    strictPort: true,
+    port: Number(process.env.CHORDSCOPE_FRONTEND_PORT ?? 9441),
+  },
 });

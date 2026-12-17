@@ -33,7 +33,7 @@ This is an initial runnable development scaffold, not a finished cross-platform 
 - Backend pytest: 14 passed (including synthetic separation and API/caching tests).
 - Ruff check/format passed for the new separation, stem service, storage, and test files. Pre-existing E501/B008 findings remain in `analysis/audio.py`, `analysis/chords.py`, and the upload handler.
 - Frontend `npm run typecheck` and `npm run build` completed successfully.
-- Routing verified in Chrome on `http://localhost:5173/`: library links, direct song URL and refresh, Back/Forward between songs, missing-song 404, unknown-route 404, and a simulated 503 followed by a successful retry. Import navigation was verified using a mocked upload response, without adding test audio to the user's library.
+- Routing verified in Chrome on the then-current dev port (`localhost:5173`, now `localhost:9441`): library links, direct song URL and refresh, Back/Forward between songs, missing-song 404, unknown-route 404, and a simulated 503 followed by a successful retry. Import navigation was verified using a mocked upload response, without adding test audio to the user's library.
 - Browser smoke test: uploaded a 30-second stereo WAV, ran separation to `ready`, switched to Layers, muted one layer, and confirmed the four stem files and the silent WaveSurfer clock element were requested/played with the expected mute state.
 
 ## Important accuracy note

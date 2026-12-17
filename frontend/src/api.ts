@@ -1,6 +1,6 @@
-import type { StemState, Track } from './types';
+import type { StemState, StemWaveform, Track } from './types';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8765';
+const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:9477';
 
 export async function getTracks(): Promise<Track[]> {
   const response = await fetch(`${API}/tracks`);
@@ -26,23 +26,46 @@ export async function uploadTrack(file: File): Promise<Track> {
   return response.json() as Promise<Track>;
 }
 
+const LOCAL_MODEL_METHOD = 'htdemucs';
+
 export async function getStemState(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems`);
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${LOCAL_MODEL_METHOD}`);
 }
 
 export async function startStemSeparation(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems`, { method: 'POST' });
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${LOCAL_MODEL_METHOD}`, { method: 'POST' });
 }
 
 async function stemRequest(path: string, init?: RequestInit): Promise<StemState> {
   const response = await fetch(`${API}${path}`, init);
   if (!response.ok) {
-    const detail = await response.json().catch(() => null) as { detail?: string } | null;
-    throw new Error(detail?.detail ?? 'Layer separation is unavailable.');
+    const payload = await response.json().catch(() => null) as { detail?: string | { message?: string } } | null;
+    const detail = payload?.detail;
+    throw new Error(typeof detail === 'string' ? detail : detail?.message ?? 'Layer separation is unavailable.');
   }
   return response.json() as Promise<StemState>;
 }
 
+export async function getStemWaveform(
+  stemUrl: string,
+  signal?: AbortSignal,
+): Promise<StemWaveform> {
+  const path = stemUrl.replace(/\.wav$/, '/waveform');
+  const response = await fetch(`${API}${path}`, { signal });
+  if (!response.ok) throw new Error('Could not load layer waveform.');
+  return response.json() as Promise<StemWaveform>;
+}
+
 export function audioUrl(path?: string): string {
   return path ? `${API}${path}` : '';
+}
+
+/**
+ * Download URL for a stored layer. The API serves the original lossless WAV
+ * with an attachment header, so no client-side transcoding or re-encoding occurs.
+ */
+export function stemDownloadUrl(path?: string): string {
+  if (!path) return '';
+  const separator = path.includes('?') ? '&' : '?';
+  return `${API}${path}${separator}download=1`;
 }

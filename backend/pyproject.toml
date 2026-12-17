@@ -16,7 +16,13 @@ dependencies = [
   "scipy>=1.12,<2",
   "soundfile>=0.12,<1",
   "pydantic>=2.7,<3",
+  "psutil>=6,<8",
 ]
+
+[tool.pytest.ini_options]
+markers = ["model: requires explicitly installed local model assets"]
+pythonpath = ["."]
+testpaths = ["tests"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.5,<1", "mypy>=1.10,<2"]
@@ -24,10 +30,6 @@ dev = ["pytest>=8,<9", "httpx>=0.27,<1", "ruff>=0.5,<1", "mypy>=1.10,<2"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["app*"]
-
-[tool.pytest.ini_options]
-pythonpath = ["."]
-testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100

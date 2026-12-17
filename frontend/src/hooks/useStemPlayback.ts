@@ -8,31 +8,35 @@ export type PlaybackMode = 'original' | 'layers';
 
 const SYNC_TOLERANCE_SECONDS = 0.08;
 
-/**
- * Plays the separated layers in parallel and keeps them aligned to the
- * WaveSurfer clock. In layers mode WaveSurfer keeps playing at volume 0 as the
- * transport clock; the audible signal comes from one media element per stem.
- */
 export function useStemPlayback(wave: RefObject<WaveSurfer | null>, stems: Stem[]) {
   const [mode, setModeState] = useState<PlaybackMode>('original');
   const [muted, setMuted] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState('');
   const audios = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const generation = useRef(0);
+  const originalVolume = useRef(1);
 
-  const stemsKey = useMemo(
-    () => stems.map((stem) => `${stem.id}:${stem.url}`).join('|'),
-    [stems],
-  );
+  const stemsKey = useMemo(() => stems.map((stem) => `${stem.id}:${stem.url}`).join('|'), [stems]);
 
-  // Media elements are rebuilt only when the cached stem manifest changes.
+  const pauseStems = useCallback(() => {
+    for (const element of audios.current.values()) element.pause();
+  }, []);
+
   useEffect(() => {
+    generation.current += 1;
+    pauseStems();
+    for (const element of audios.current.values()) {
+      element.removeAttribute('src');
+      element.load();
+    }
     const elements = new Map<string, HTMLAudioElement>();
     for (const stem of stems) {
       const element = new Audio(audioUrl(stem.url));
       element.preload = 'auto';
+      element.muted = Boolean(muted[stem.id]);
       elements.set(stem.id, element);
     }
     audios.current = elements;
-
     return () => {
       for (const element of elements.values()) {
         element.pause();
@@ -41,92 +45,85 @@ export function useStemPlayback(wave: RefObject<WaveSurfer | null>, stems: Stem[
       }
       elements.clear();
     };
-  }, [stemsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Rebuild only when a selected layer set changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stemsKey, pauseStems]);
 
   useEffect(() => {
-    setModeState('original');
-    setMuted({});
-    wave.current?.setVolume(1);
-    for (const element of audios.current.values()) element.pause();
-  }, [stemsKey, wave]);
-
-  useEffect(() => {
-    for (const [id, element] of audios.current) {
-      element.muted = Boolean(muted[id]);
-    }
+    for (const [id, element] of audios.current) element.muted = Boolean(muted[id]);
   }, [muted, stemsKey]);
 
-  const pauseStems = useCallback(() => {
-    for (const element of audios.current.values()) element.pause();
-  }, []);
+  const restoreOriginal = useCallback(() => {
+    pauseStems();
+    wave.current?.setVolume(originalVolume.current);
+    setModeState('original');
+  }, [pauseStems, wave]);
 
-  const startAll = useCallback((time: number) => {
-    for (const element of audios.current.values()) {
-      element.currentTime = time;
-      void element.play().catch(() => {
-        // The element may reject play() while it is still buffering.
-      });
+  const startAll = useCallback(async (time: number, token: number) => {
+    const elements = [...audios.current.values()];
+    for (const element of elements) element.currentTime = time;
+    try {
+      await Promise.all(elements.map((element) => element.play()));
+      if (token !== generation.current) {
+        for (const element of elements) element.pause();
+        return false;
+      }
+      return true;
+    } catch {
+      restoreOriginal();
+      setError('Could not play the selected layer set. Original playback was restored.');
+      return false;
     }
-  }, []);
+  }, [restoreOriginal]);
 
   const playStems = useCallback(() => {
     if (mode !== 'layers') return;
-    startAll(wave.current?.getCurrentTime() ?? 0);
+    const token = ++generation.current;
+    void startAll(wave.current?.getCurrentTime() ?? 0, token);
   }, [mode, startAll, wave]);
 
   const seekStems = useCallback((time: number) => {
+    generation.current += 1;
     for (const element of audios.current.values()) element.currentTime = time;
   }, []);
 
   const syncStems = useCallback((time: number) => {
     if (mode !== 'layers') return;
     for (const element of audios.current.values()) {
-      if (
-        element.readyState >= 2
-        && !element.seeking
-        && !element.paused
-        && Math.abs(element.currentTime - time) > SYNC_TOLERANCE_SECONDS
-      ) {
+      if (element.readyState >= 2 && !element.seeking && !element.paused && Math.abs(element.currentTime - time) > SYNC_TOLERANCE_SECONDS) {
         element.currentTime = time;
       }
     }
   }, [mode]);
 
-  const setMode = useCallback(
-    (next: PlaybackMode) => {
-      const instance = wave.current;
-      const playing = instance?.isPlaying() ?? false;
-      const time = instance?.getCurrentTime() ?? 0;
+  const setMode = useCallback((next: PlaybackMode) => {
+    const instance = wave.current;
+    if (!instance) return;
+    setError('');
+    if (next === 'original') {
+      generation.current += 1;
+      restoreOriginal();
+      return;
+    }
+    if (!audios.current.size) return;
+    originalVolume.current = instance.getVolume();
+    const wasPlaying = instance.isPlaying();
+    const time = instance.getCurrentTime();
+    const token = ++generation.current;
+    const activate = async () => {
+      if (wasPlaying && !await startAll(time, token)) return;
+      if (token !== generation.current) return;
+      instance.setVolume(0);
+      setModeState('layers');
+    };
+    void activate();
+  }, [restoreOriginal, startAll, wave]);
 
-      if (next === 'layers') {
-        for (const [id, element] of audios.current) {
-          element.currentTime = time;
-          element.muted = Boolean(muted[id]);
-        }
-        instance?.setVolume(0);
-        if (playing) startAll(time);
-      } else {
-        pauseStems();
-        instance?.setVolume(1);
-      }
-      setModeState(next);
-    },
-    [muted, pauseStems, startAll, wave],
-  );
+  const toggleMute = useCallback((id: string) => setMuted((current) => ({ ...current, [id]: !current[id] })), []);
 
-  const toggleMute = useCallback((id: string) => {
-    setMuted((current) => ({ ...current, [id]: !current[id] }));
+  const solo = useCallback((id: string) => {
+    setMuted(Object.fromEntries([...audios.current.keys()].map((key) => [key, key !== id])));
   }, []);
 
-  return {
-    mode,
-    muted,
-    available: stems.length > 0,
-    setMode,
-    toggleMute,
-    playStems,
-    pauseStems,
-    seekStems,
-    syncStems,
-  };
+  return { mode, muted, error, available: stems.length > 0, setMode, toggleMute, solo, playStems, pauseStems, seekStems, syncStems };
 }

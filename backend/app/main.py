@@ -1,29 +1,66 @@
 from __future__ import annotations
 
+import logging
+import re
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.analysis.audio import AudioAnalysisError, analyze_audio
-from app.stems import start_separation, stem_state
-from app.storage import data_root, get_track, list_tracks, save_track, stems_root
+from app.analysis.separation import STEM_LABELS
+from app.stems import (
+    reconcile_on_startup,
+    separation_methods,
+    shutdown_active,
+    start_separation,
+    stem_state,
+)
+from app.storage import (
+    data_root,
+    get_track,
+    list_stem_sets,
+    list_tracks,
+    save_track,
+    stem_file_path,
+)
+from app.waveform import waveform_payload
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 
-app = FastAPI(title="ChordScope API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    for run_id in reconcile_on_startup():
+        logger.info("Reconciled interrupted separation run %s", run_id)
+    try:
+        yield
+    finally:
+        shutdown_active()
+
+
+app = FastAPI(title="ChordScope API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "tauri://localhost", "http://tauri.localhost"],
+    allow_origins=[
+        "http://localhost:9441",
+        "http://127.0.0.1:9441",
+        "tauri://localhost",
+        "http://tauri.localhost",
+    ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 app.mount("/audio", StaticFiles(directory=data_root() / "audio"), name="audio")
-app.mount("/stems", StaticFiles(directory=stems_root()), name="stems")
 
 
 @app.get("/health")
@@ -44,23 +81,91 @@ def track_detail(track_id: str) -> dict:
     return track
 
 
+@app.get("/separation-methods")
+def methods() -> dict:
+    return separation_methods()
+
+
 @app.get("/tracks/{track_id}/stems")
-def track_stems(track_id: str) -> dict:
+def track_stems(track_id: str, method: str = Query("dsp")) -> dict:
     if get_track(track_id) is None:
         raise HTTPException(status_code=404, detail="Track not found")
-    return stem_state(track_id)
+    try:
+        return stem_state(track_id, method)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@app.post("/tracks/{track_id}/stems")
-def separate_track(track_id: str) -> dict:
-    state = start_separation(track_id)
+@app.post("/tracks/{track_id}/stems", status_code=202)
+def separate_track(track_id: str, method: str = Query("dsp")) -> dict:
+    try:
+        state = start_separation(track_id, method)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if state is None:
         raise HTTPException(status_code=404, detail="Track not found")
     return state
 
 
+@app.get("/tracks/{track_id}/stem-sets")
+def track_stem_sets(track_id: str) -> dict:
+    if get_track(track_id) is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return {"sets": list_stem_sets(track_id)}
+
+
+@app.get("/stems/{track_id}/{stem_id}.wav")
+def legacy_stem_file(track_id: str, stem_id: str, download: bool = Query(False)) -> FileResponse:
+    path = stem_file_path(track_id, None, stem_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Stem not found")
+    return _stem_response(path, track_id, stem_id, download)
+
+
+@app.get("/stems/{track_id}/sets/{set_id}/{stem_id}.wav")
+def stem_set_file(
+    track_id: str, set_id: str, stem_id: str, download: bool = Query(False)
+) -> FileResponse:
+    path = stem_file_path(track_id, set_id, stem_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Stem not found")
+    return _stem_response(path, track_id, stem_id, download)
+
+
+@app.get("/stems/{track_id}/sets/{set_id}/{stem_id}/waveform")
+def stem_set_waveform(track_id: str, set_id: str, stem_id: str) -> dict:
+    path = stem_file_path(track_id, set_id, stem_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Stem not found")
+    try:
+        return waveform_payload(path)
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail="Could not read stem waveform") from exc
+
+
+_UNSAFE_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def _stem_response(path: Path, track_id: str, stem_id: str, download: bool) -> FileResponse:
+    """Serve the stored WAV as-is; downloads are lossless and never re-encoded."""
+
+    if not download:
+        return FileResponse(path, media_type="audio/wav")
+    track = get_track(track_id)
+    base = Path(track["original_name"]).stem if track else track_id
+    clean = _UNSAFE_FILENAME.sub("_", base).strip(" .")[:80] or "track"
+    label = STEM_LABELS.get(stem_id, stem_id.title())
+    return FileResponse(
+        path,
+        media_type="audio/wav",
+        filename=f"{clean} - {label}.wav",
+        content_disposition_type="attachment",
+    )
+
+
 @app.post("/tracks")
-async def upload_track(file: UploadFile = File(...)) -> dict:
+# FastAPI requires File() as the OpenAPI request marker.
+async def upload_track(file: UploadFile = File(...)) -> dict:  # noqa: B008
     original_name = Path(file.filename or "upload").name
     extension = Path(original_name).suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
@@ -81,8 +186,11 @@ async def upload_track(file: UploadFile = File(...)) -> dict:
             raise HTTPException(status_code=400, detail="The uploaded file is empty")
         analysis = analyze_audio(destination)
         record = {
-            "id": track_id, "original_name": original_name, "stored_name": stored_name,
-            "mime_type": file.content_type or "application/octet-stream", "analysis": analysis,
+            "id": track_id,
+            "original_name": original_name,
+            "stored_name": stored_name,
+            "mime_type": file.content_type or "application/octet-stream",
+            "analysis": analysis,
         }
         save_track(record)
         result = get_track(track_id)

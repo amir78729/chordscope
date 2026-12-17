@@ -24,7 +24,47 @@ The API binds to `127.0.0.1` only. No account, cloud service, remote inference A
 
 ### Layer separation
 
-`POST /tracks/{id}/stems` starts a background job and `GET /tracks/{id}/stems` reports progress or the cached result. Separation uses harmonic/percussive separation plus mid/side center extraction at 22.05 kHz; no trained model or network call is involved. Stems are cached under `stems/<track-id>/` as 16-bit WAV files, so repeat visits do not re-run the job. Tracks longer than 10 minutes are rejected with a clear message. See "Current limitations" for quality expectations.
+`POST /tracks/{id}/stems?method=dsp|htdemucs` starts a background job and
+`GET /tracks/{id}/stems?method=...` reports progress or the retained result.
+`GET /separation-methods` reports which methods are available.
+
+- **DSP** (default): harmonic/percussive separation plus mid/side center extraction at
+  22.05 kHz. Fast, deterministic, and approximate.
+- **htdemucs** (optional local prototype): the HTDemucs model running in an isolated
+  CPU worker environment. Produces 44.1 kHz stereo 24-bit layers. It requires an
+  explicitly installed model asset; nothing is downloaded at inference time.
+
+Each completed result is an immutable set under
+`stems/<track-id>/sets/<set-id>/`, so running a new method never deletes earlier
+layers. Tracks longer than 10 minutes are rejected. See "Current limitations" for
+quality expectations.
+
+#### Optional local model setup
+
+The worker is intentionally separate from the analysis environment so chord, key and
+tempo results stay deterministic. On macOS arm64:
+
+```bash
+export CHORDSCOPE_DATA_DIR="${CHORDSCOPE_DATA_DIR:-$HOME/Library/Application Support/ChordScope}"
+python3.11 -m venv "$CHORDSCOPE_DATA_DIR/model-runtime/htdemucs-py311"
+"$CHORDSCOPE_DATA_DIR/model-runtime/htdemucs-py311/bin/python" -m pip install \
+  torch==2.8.0 demucs==4.1.0 soundfile==0.13.1
+
+cd backend
+"$CHORDSCOPE_DATA_DIR/model-runtime/htdemucs-py311/bin/python" \
+  -m app.separation.assets install --model htdemucs_6s --data-root "$CHORDSCOPE_DATA_DIR"
+```
+
+If the download is unreliable, place the pinned asset manually at
+`models/htdemucs_6s/5c90dfd2.safetensors`; the installer verifies its SHA-256 before use.
+Then record the interpreter in `.env.local` (gitignored) so `make dev` picks it up:
+
+```text
+CHORDSCOPE_MODEL_PYTHON=/absolute/path/to/model-runtime/htdemucs-py311/bin/python
+```
+
+The upstream project states that the **weights license is unclear**. This model path is
+a private local experiment, not a redistribution-ready feature.
 
 ## Requirements
 - Python 3.11+
@@ -40,7 +80,7 @@ The repository root has a `Makefile` that runs both dev servers together:
 
 ```bash
 make install   # create the backend venv and install backend/frontend dependencies
-make dev       # backend on http://127.0.0.1:8765 + Vite UI on http://localhost:5173
+make dev       # backend on http://127.0.0.1:9477 + Vite UI on http://localhost:9441
 ```
 
 Use `make dev-backend` or `make dev-frontend` to run only one side. The manual steps below are equivalent.
@@ -53,7 +93,7 @@ python -m venv .venv
 # Windows PowerShell: .venv\\Scripts\\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
 pip install -e '.[dev]'
-uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
+uvicorn app.main:app --host 127.0.0.1 --port 9477 --reload
 ```
 
 ### 2. Start the web UI
@@ -64,7 +104,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL. The UI expects the API at `http://127.0.0.1:8765`.
+Open the Vite URL. The UI expects the API at `http://127.0.0.1:9477`.
 
 Each song has a URL at `/tracks/<song-id>`. Importing a song opens that URL; library links, browser Back/Forward, and refreshing the page restore the corresponding song from local storage. Unknown URLs and missing songs show a 404 page with a link back to the library. API connection failures show a retry action. Refresh restores the selected song, with playback paused at the start.
 
@@ -85,11 +125,11 @@ By default, data is stored in:
 - macOS: `~/Library/Application Support/ChordScope/`
 - Linux: `$XDG_DATA_HOME/chordscope/` or `~/.local/share/chordscope/`
 
-Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored under `audio/`, cached stems under `stems/<track-id>/`, and SQLite is stored in `chordscope.sqlite3`.
+Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored under `audio/`, retained layer sets under `stems/<track-id>/sets/<set-id>/`, run journals under `separation-jobs/`, optional model assets and the worker environment under `models/` and `model-runtime/`, private evaluation data under `evaluations/`, and SQLite in `chordscope.sqlite3`.
 
 ## Current limitations
 - Chord recognition is a transparent DSP baseline, not a studio-grade transcription system. Full mixes contain overlapping instruments, non-chord tones, tuning variation, and ambiguous voicings. Extensions and inversions are estimates and should be shown with confidence.
-- Layer separation is also a DSP estimate, not a pretrained stem model. It uses HPSS and mid/side center extraction: vocals and other centered instruments share the center layer, drum separation can smear cymbals, and the "other" layer carries wide/ambient content. Stems are cached at 22.05 kHz and are limited to 10 minutes per track. Mono sources produce three layers (no "other").
+- Layer separation has two methods. The default DSP estimate uses HPSS and mid/side center extraction at 22.05 kHz: vocals and other centered instruments share the center layer, drum separation can smear cymbals, and the "other" layer carries wide/ambient content. The optional local HTDemucs prototype produces 44.1 kHz stereo layers with less cross-instrument bleed but is slower (roughly 0.4× real time on this machine), uses about 1.6 GB of RAM, carries an unresolved weights license, and still leaves artefacts. Neither method guarantees isolated stems; a near-silent vocal layer means "no isolated vocal content", not "perfect separation".
 - The initial UI includes waveform playback, chord timeline, BPM/key, library, JSON-backed analysis details, and layer playback. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
 - Tauri currently wraps the frontend. Production packaging still needs a per-platform FastAPI sidecar build and startup/health-check lifecycle. See `.agents/skills/release-packaging/SKILL.md`.
 
