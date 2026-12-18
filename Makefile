@@ -22,7 +22,7 @@ API_PORT ?= 9477
 FRONTEND_PORT ?= 9441
 
 .DEFAULT_GOAL := help
-.PHONY: help setup install install-backend install-frontend dev dev-backend dev-frontend
+.PHONY: help setup install install-backend install-frontend dev dev-backend dev-frontend desktop desktop-build
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -62,3 +62,10 @@ dev-frontend: ## Run only the Vite dev server.
 	@[ -d $(FRONTEND_DIR)/node_modules ] \
 		|| { echo "Frontend dependencies are missing. Run 'make install' first."; exit 1; }
 	cd $(FRONTEND_DIR) && exec npm run dev
+
+desktop: ## Open the desktop app (automatically starts/stops its own API).
+	cd $(FRONTEND_DIR) && npm run tauri -- dev
+
+desktop-build: ## Build an installer for this OS (requires Rust and packaging extras).
+	$(VENV_PYTHON) scripts/build_sidecar.py
+	cd $(FRONTEND_DIR) && npm run tauri -- build --config tauri.release.conf.json

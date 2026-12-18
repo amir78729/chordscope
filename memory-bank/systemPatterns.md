@@ -21,7 +21,12 @@ flowchart LR
 - `app/stems.py` owns the in-memory job registry, progress, and cached-manifest lifecycle. Jobs run in daemon threads in the single local API process.
 - Storage owns data-directory resolution, SQLite access, stem directories, manifest persistence, and path validation. Track IDs are validated as UUIDs before they become paths.
 - HTTP handlers validate inputs, call analysis/storage, and map errors to HTTP responses.
-- Tauri owns desktop process lifecycle. Production should launch and supervise a packaged FastAPI sidecar bound only to loopback.
+- Tauri owns desktop process lifecycle. It launches a venv API in development or
+  a sibling packaged executable in production. The API reserves its own loopback
+  socket, reports readiness over stdout, and exits when its private stdin closes.
+  Rust owns the process and shutdown deadline; React waits for its URL over IPC
+  before mounting routes. Closing the main window also exits on macOS. Installed
+  frontend assets run inside the webview without a separate frontend server.
 
 ## Frontend UI
 - React Router's `BrowserRouter` maps `/` to the library/import screen, `/tracks/:trackId` to a song loaded by ID, and `*` to a 404 page. Track routes are keyed by ID so playback and pending requests clean up on navigation. API 404 responses show a missing-song page; connectivity/server failures offer retry.

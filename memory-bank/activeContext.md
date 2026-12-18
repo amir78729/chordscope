@@ -1,6 +1,28 @@
 # Active Context
 
 ## Current state
+The Tauri desktop window now owns a private backend process: `make desktop` starts
+the window/Vite and its own loopback API on an OS-assigned port. A readiness JSON
+message follows API startup; React waits for its URL through a fixed Rust command.
+Closing the window or quitting closes stdin, requests graceful API shutdown and
+cleans up workers; EOF also handles wrapper loss, with bounded forced teardown
+if synchronous analysis blocks the event loop. Browser development stays separate.
+`make desktop-build` builds a PyInstaller sidecar for the native Rust target and
+uses the release config to embed it alongside bundled frontend assets. FFmpeg and
+optional model assets/runtime are external. Cross-platform clean installs and
+signing/notarization remain unvalidated.
+Validation on macOS arm64: 59 backend tests passed; the standalone ~90 MB API
+binary built and passed both lifecycle tests (ready/EOF shutdown and startup
+cancellation), including a synthetic WAV upload through packaged DSP. Frontend
+production build, typecheck, Ruff and Rust formatting passed. Rust 1.100.1 and
+the release Tauri build succeeded after using the owner's local proxy for Cargo
+downloads (proxy settings were process-local). The ~100 MiB app is at
+`src-tauri/target/release/bundle/macos/ChordScope.app`. A packaged launch with a
+temporary library verified healthy API startup and application quit: the wrapper
+and observed child processes exited and `lsof` confirmed its API port was free.
+Visual UI interaction, closing via the window button, active model-job shutdown,
+and clean installs on other machines/OSes still need validation. No DMG was built.
+
 Embedded artwork now replaces the library music icon and song-header waveform
 icon when available. `/tracks/{id}/cover` extracts attached pictures through the
 existing FFmpeg/FFprobe installation and serves a bounded PNG with browser caching.
@@ -34,7 +56,7 @@ Songs now use React Router URLs at `/tracks/:trackId`. Importing a song or selec
 - Per-layer mute and "Only" playback are implemented; per-layer volume faders are not.
 - Each ready layer can be downloaded as its stored lossless WAV via `?download=1`, which adds an attachment filename derived from the song and layer. Downloads are never re-encoded.
 - Layered playback is drift-corrected to roughly 80 ms, not sample-accurate.
-- Add a Tauri-managed backend sidecar lifecycle and platform-specific packaging.
+- Validate desktop builds/clean installs on each target OS and add public-release signing/notarization.
 - Add tests for API upload, persistence, and broader audio analysis.
 - Add export endpoints/UI for TXT, CSV, PDF.
 - Add guitar and piano chord voicing diagrams.

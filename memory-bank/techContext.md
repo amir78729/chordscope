@@ -38,4 +38,20 @@ Install FFmpeg and make it available on PATH for broad codec support. Decoder be
 Default data directory is platform-native and can be overridden with `CHORDSCOPE_DATA_DIR`. Never store user audio in the repository.
 
 ## Packaging
-The Tauri shell must ship a platform-specific FastAPI sidecar. Build a separate executable for each OS/architecture and bundle it with the matching Tauri target triple. Sidecar process supervision and graceful shutdown are release requirements. No version-separation model is fetched at runtime.
+`make desktop` uses the repository backend venv; `make desktop-build` runs
+`scripts/build_sidecar.py` (PyInstaller packaging extra), then Tauri with
+`tauri.release.conf.json` to bundle the native target-triple API binary. Installed
+apps load embedded UI assets, spawn the sibling API executable, and require no
+system Python or frontend server. Build separately per OS/architecture.
+
+`app.desktop` reserves an ephemeral IPv4 loopback socket and passes it to Uvicorn.
+It emits JSON readiness after startup. Tauri owns stdin; EOF requests graceful
+shutdown with bounded forced cleanup for blocked analysis and worker descendants.
+Rust waits at most 60 seconds for startup and 10 seconds for teardown. No HTTP
+shutdown endpoint or frontend shell execution permission is exposed. React gets
+the runtime API URL through `backend_url`; CSP permits HTTP only on local loopback.
+FFmpeg and optional model runtime/assets remain external. The standard
+`model-runtime/htdemucs-py311` interpreter is found automatically for desktop
+launches. The macOS arm64 release `.app` build and packaged API startup/application
+quit smoke test passed on 2026-12-17. Cross-platform clean installs, window-close
+interaction, active-worker teardown and signing remain release checks.

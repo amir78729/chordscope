@@ -59,6 +59,7 @@ app.add_middleware(
         "http://127.0.0.1:9441",
         "tauri://localhost",
         "http://tauri.localhost",
+        "https://tauri.localhost",
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],

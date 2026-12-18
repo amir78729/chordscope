@@ -21,3 +21,5 @@ model-runtime/
 evaluations/
 .DS_Store
 src-tauri/target/
+src-tauri/binaries/
+src-tauri/gen/

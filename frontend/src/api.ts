@@ -1,6 +1,10 @@
 import type { StemState, StemWaveform, Track } from './types';
 
-const API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:9477';
+let API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:9477';
+
+export function setApiUrl(url: string): void {
+  API = url;
+}
 
 export async function getTracks(): Promise<Track[]> {
   const response = await fetch(`${API}/tracks`);

@@ -79,6 +79,22 @@ a private local experiment, not a redistribution-ready feature.
 - Rust stable and the Tauri 2 platform prerequisites
 - FFmpeg available on PATH for broad MP3/M4A/FLAC decoding support
 
+Install Rust with `rustup` if it is not already available:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+```
+
+Validate the installation before building the desktop app:
+
+```bash
+rustup --version
+rustc --version
+cargo --version
+rustup show
+```
+
 ## Development
 
 ### Quick start (macOS/Linux)
@@ -131,14 +147,48 @@ missing, 409 during separation).
 
 The frontend uses React Router with browser history. Vite supports direct song URLs in development and preview; any custom web host must serve `index.html` for frontend routes such as `/tracks/<song-id>`.
 
-### 3. Start the Tauri shell
+### Desktop app
 
-The current Tauri shell is a frontend wrapper. During development, start the API first, then run:
+With dependencies and Rust installed, open the desktop window with one command:
 
 ```bash
-cd frontend
-npm run tauri dev
+make desktop
 ```
+
+The window starts its own API on an available `127.0.0.1` port, waits for readiness,
+and connects the UI automatically. Closing the window (including on macOS) or
+quitting ChordScope stops its API and active model workers. Interrupted separation
+is marked as failed; completed songs and layer sets remain saved. The API also
+stops if the desktop process crashes. Startup failures appear inside the window.
+The desktop API does not attach to or stop an independently started browser API.
+
+In development, Tauri starts Vite on port 9441 and stops it on exit. Stop a running
+`make dev` session before `make desktop`, since both use that frontend port.
+`make dev` remains available for browser development.
+
+To build a double-clickable application/installer for the current OS and architecture:
+
+```bash
+backend/.venv/bin/python -m pip install -e './backend[packaging]'
+make desktop-build
+```
+
+The build embeds the frontend and bundles a standalone Python API; installed apps
+need neither a Vite server nor a system Python. Outputs are under
+`src-tauri/target/release/bundle/` (macOS `.app`/`.dmg`, Windows installer, or Linux
+packages). Build separately on each target OS/architecture. On Windows, use
+`backend\.venv\Scripts\python.exe scripts/build_sidecar.py`, then run
+`npm run tauri -- build --config tauri.release.conf.json` in `frontend/`.
+The sidecar script writes a SHA-256 checksum beside its target-triple binary.
+Always use the release config when packaging so the API executable is included.
+
+FFmpeg remains an external prerequisite for broad codec/artwork support. The optional
+model runtime and verified weights remain separately installed; the desktop API
+automatically finds `model-runtime/htdemucs-py311` in the application data directory,
+or uses `CHORDSCOPE_MODEL_PYTHON` when set. No model is included in the installer.
+macOS desktop launches also search `/opt/homebrew/bin` and `/usr/local/bin` for
+locally installed FFmpeg. Public distribution still needs signing/notarization,
+dependency/codec license review, and clean-install validation on all three OSes.
 
 ## Local data
 By default, data is stored in:
@@ -152,7 +202,7 @@ Set `CHORDSCOPE_DATA_DIR` to override this location. Audio files are stored unde
 - Chord recognition is a transparent DSP baseline, not a studio-grade transcription system. Full mixes contain overlapping instruments, non-chord tones, tuning variation, and ambiguous voicings. Extensions and inversions are estimates and should be shown with confidence.
 - Layer separation has two methods. The default DSP estimate uses HPSS and mid/side center extraction at 22.05 kHz: vocals and other centered instruments share the center layer, drum separation can smear cymbals, and the "other" layer carries wide/ambient content. The optional local HTDemucs prototype produces 44.1 kHz stereo layers with less cross-instrument bleed but is slower (roughly 0.4× real time on this machine), uses about 1.6 GB of RAM, carries an unresolved weights license, and still leaves artefacts. Neither method guarantees isolated stems; a near-silent vocal layer means "no isolated vocal content", not "perfect separation".
 - The current UI includes waveform playback, BPM/key, library, song deletion, and layer playback. Chord displays are temporarily removed. Guitar/piano fingering diagrams and TXT/CSV/PDF export need implementation before calling the MVP feature-complete.
-- Tauri currently wraps the frontend. Production packaging still needs a per-platform FastAPI sidecar build and startup/health-check lifecycle. See `.agents/skills/release-packaging/SKILL.md`.
+- Desktop startup/shutdown and per-platform sidecar build commands are implemented. Clean-install testing on Windows/macOS/Linux and public release signing/notarization remain required. See `.agents/skills/release-packaging/SKILL.md`.
 
 ## Checks
 
