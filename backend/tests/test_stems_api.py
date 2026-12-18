@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 @pytest.fixture()
 def client(tmp_path, monkeypatch) -> TestClient:
     monkeypatch.setenv("CHORDSCOPE_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("CHORDSCOPE_MODEL_PYTHON", raising=False)
     from app.main import app
 
     return TestClient(app)

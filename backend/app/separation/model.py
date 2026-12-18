@@ -16,14 +16,18 @@ def shared_headroom_gain(stems: dict[str, np.ndarray]) -> float:
     return HEADROOM / peak if peak > HEADROOM else 1.0
 
 
-def separate(audio: np.ndarray, asset_path: str) -> dict[str, np.ndarray]:
+def load_model(asset_path: str):
+    from demucs.hf import load_safetensors_model
+
+    return load_safetensors_model(asset_path).eval()
+
+
+def separate(audio: np.ndarray, model) -> dict[str, np.ndarray]:
     import torch
     from demucs.apply import apply_model
-    from demucs.hf import load_safetensors_model
 
     if audio.ndim != 2 or audio.shape[0] != 2:
         raise ValueError("Model inference expects stereo audio")
-    model = load_safetensors_model(asset_path).eval()
     if not np.any(audio):
         return {name: np.zeros_like(audio) for name in model.sources}
     mean = float(audio.mean())

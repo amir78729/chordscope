@@ -15,7 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from app.analysis.audio import AudioAnalysisError, analyze_audio
 from app.analysis.separation import STEM_LABELS
 from app.artwork import embedded_cover
+from app.schemas import Bookmark, BookmarkInput, TimingUpdate, TrackNameUpdate
 from app.stems import (
+    MAX_MODEL_SECONDS,
     TrackBusyError,
     delete_song,
     reconcile_on_startup,
@@ -26,13 +28,19 @@ from app.stems import (
 )
 from app.storage import (
     data_root,
+    delete_bookmark,
     get_track,
+    list_bookmarks,
     list_stem_sets,
     list_tracks,
+    rename_track,
+    save_bookmark,
+    save_timing,
     save_track,
     stem_file_path,
     track_audio_path,
 )
+from app.timing import start_detection, timing_state
 from app.waveform import waveform_payload
 
 logger = logging.getLogger(__name__)
@@ -62,7 +70,7 @@ app.add_middleware(
         "https://tauri.localhost",
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 app.mount("/audio", StaticFiles(directory=data_root() / "audio"), name="audio")
@@ -104,6 +112,74 @@ def remove_track(track_id: uuid.UUID) -> Response:
     if not deleted:
         raise HTTPException(status_code=404, detail="Track not found")
     return Response(status_code=204)
+
+
+@app.put("/tracks/{track_id}/timing")
+def update_timing(track_id: uuid.UUID, update: TimingUpdate) -> dict:
+    if not save_timing(str(track_id), update.bpm_override, update.offset_ms):
+        raise HTTPException(status_code=404, detail="Track not found")
+    return track_detail(str(track_id))
+
+
+@app.put("/tracks/{track_id}/name")
+def update_track_name(track_id: uuid.UUID, payload: TrackNameUpdate) -> dict:
+    if not rename_track(str(track_id), payload.display_name):
+        raise HTTPException(status_code=404, detail="Track not found")
+    return track_detail(str(track_id))
+
+
+@app.get("/tracks/{track_id}/bookmarks", response_model=list[Bookmark])
+def bookmarks(track_id: uuid.UUID) -> list[dict]:
+    result = list_bookmarks(str(track_id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return result
+
+
+def _save_bookmark(track_id: str, payload: BookmarkInput, bookmark_id: str | None = None) -> dict:
+    try:
+        result = save_bookmark(track_id, payload.start, payload.end, payload.note, bookmark_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="Song or bookmark not found")
+    return result
+
+
+@app.post("/tracks/{track_id}/bookmarks", response_model=Bookmark, status_code=201)
+def create_bookmark(track_id: uuid.UUID, payload: BookmarkInput) -> dict:
+    return _save_bookmark(str(track_id), payload)
+
+
+@app.put("/tracks/{track_id}/bookmarks/{bookmark_id}", response_model=Bookmark)
+def update_bookmark(track_id: uuid.UUID, bookmark_id: uuid.UUID, payload: BookmarkInput) -> dict:
+    return _save_bookmark(str(track_id), payload, str(bookmark_id))
+
+
+@app.delete("/tracks/{track_id}/bookmarks/{bookmark_id}", status_code=204)
+def remove_bookmark(track_id: uuid.UUID, bookmark_id: uuid.UUID) -> Response:
+    if not delete_bookmark(str(track_id), str(bookmark_id)):
+        raise HTTPException(status_code=404, detail="Bookmark not found")
+    return Response(status_code=204)
+
+
+@app.get("/tracks/{track_id}/timing/detection")
+def alignment_state(track_id: uuid.UUID) -> dict:
+    state = timing_state(str(track_id))
+    if state is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return state
+
+
+@app.post("/tracks/{track_id}/timing/detection", status_code=202)
+def detect_alignment(track_id: uuid.UUID) -> dict:
+    try:
+        state = start_detection(str(track_id))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if state is None:
+        raise HTTPException(status_code=404, detail="Track not found")
+    return state
 
 
 @app.get("/tracks/{track_id}/cover")
@@ -227,6 +303,8 @@ async def upload_track(file: UploadFile = File(...)) -> dict:  # noqa: B008
         if size == 0:
             raise HTTPException(status_code=400, detail="The uploaded file is empty")
         analysis = analyze_audio(destination)
+        if analysis["duration"] > MAX_MODEL_SECONDS:
+            raise HTTPException(status_code=422, detail="Songs must be 30 minutes or shorter.")
         record = {
             "id": track_id,
             "original_name": original_name,
@@ -235,6 +313,11 @@ async def upload_track(file: UploadFile = File(...)) -> dict:  # noqa: B008
             "analysis": analysis,
         }
         save_track(record)
+        # A separation/setup failure retains the imported song for an explicit retry.
+        try:
+            start_separation(track_id, "htdemucs")
+        except Exception:
+            logger.exception("Could not queue layers for imported song %s", track_id)
         result = get_track(track_id)
         assert result is not None
         return result

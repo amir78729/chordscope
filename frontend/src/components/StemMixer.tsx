@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Layers, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,11 +20,14 @@ type StemMixerProps = {
   state: StemState | null;
   mode: PlaybackMode;
   muted: Record<string, boolean>;
+  volumes: Record<string, number>;
   starting: boolean;
   currentTime: number;
+  duration: number;
   onSeparate: () => void;
   onModeChange: (mode: PlaybackMode) => void;
   onToggleMute: (id: string) => void;
+  onVolumeChange: (id: string, volume: number) => void;
   onSolo: (id: string) => void;
   onSeek: (time: number) => void;
 };
@@ -32,19 +36,36 @@ export default function StemMixer({
   state,
   mode,
   muted,
+  volumes,
   starting,
   currentTime,
+  duration,
   onSeparate,
   onModeChange,
   onToggleMute,
+  onVolumeChange,
   onSolo,
   onSeek,
 }: StemMixerProps) {
+  const layersRef = useRef<HTMLDivElement>(null);
+  const [waveformBounds, setWaveformBounds] = useState({ left: 0, width: 0 });
   const status = state?.status ?? 'loading';
   const progress = state?.progress === null || state?.progress === undefined ? null : Math.round(state.progress * 100);
-  const sampleRate = state?.sample_rate
-    ? `${Number((state.sample_rate / 1000).toFixed(2))} kHz`
-    : null;
+  useEffect(() => {
+    const container = layersRef.current;
+    const waveform = container?.querySelector<HTMLElement>('[data-stem-waveform="true"]');
+    if (!container || !waveform) return;
+    const measure = () => {
+      const containerBox = container.getBoundingClientRect();
+      const waveformBox = waveform.getBoundingClientRect();
+      setWaveformBounds({ left: waveformBox.left - containerBox.left, width: waveformBox.width });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    observer.observe(waveform);
+    return () => observer.disconnect();
+  }, [state?.stems.length, mode]);
 
   return (
     <Card>
@@ -54,10 +75,10 @@ export default function StemMixer({
         <CardAction>
           {status === 'ready' ? (
             <Badge variant="secondary">{state?.stems.length ?? 0} layers</Badge>
-          ) : status === 'processing' ? (
+          ) : status === 'processing' || status === 'queued' ? (
             <Badge variant="outline" className="gap-1.5 font-normal">
               <Loader2 className="size-3 animate-spin" />
-              Separating
+              {status === 'queued' ? 'Queued' : 'Separating'}
             </Badge>
           ) : (
             <Badge variant="outline" className="font-normal">Local model estimate</Badge>
@@ -71,19 +92,10 @@ export default function StemMixer({
         )}
 
         {status === 'idle' && (
-          <div className="space-y-3">
-            <p className="max-w-2xl text-sm text-muted-foreground">
-              Split this track into estimated instrument layers. Processing runs locally and the result is cached for later visits.
-            </p>
-            <Button onClick={onSeparate} disabled={starting}>
-              {starting ? <Loader2 className="animate-spin" /> : <Layers />}
-              {starting ? 'Starting…' : 'Separate layers'}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              Uses a local model estimate with possible bleed and artifacts.
-            </p>
-          </div>
+          <p role="status" className="text-sm text-muted-foreground">Preparing instrument layers automatically…</p>
         )}
+
+        {status === 'queued' && <p role="status" className="text-sm text-muted-foreground">Waiting for another song to finish generating layers. This song will start automatically.</p>}
 
         {status === 'processing' && (
           <div className="space-y-3" aria-live="polite">
@@ -105,7 +117,7 @@ export default function StemMixer({
               />
             </div>
             <p className="text-xs text-muted-foreground">
-              You can keep listening to the original mix while this runs.
+              Playback will be available when the layers are ready. You can leave this song open or browse your library while processing continues.
             </p>
           </div>
         )}
@@ -115,6 +127,8 @@ export default function StemMixer({
             <p className="text-sm text-muted-foreground">
               {state?.error ?? 'This local separation method is not configured.'}
             </p>
+            <p className="text-xs text-muted-foreground">Your imported song is kept. Configure the local model, then retry to prepare it for playback.</p>
+            <Button variant="outline" onClick={onSeparate} disabled={starting}><Layers /> Retry layers</Button>
             {state?.available_sets.length ? (
               <p className="text-xs text-muted-foreground">Saved layer sets remain available to play.</p>
             ) : null}
@@ -132,7 +146,7 @@ export default function StemMixer({
           </div>
         )}
 
-        {(status === 'ready' || state?.available_sets.length) && (
+        {status === 'ready' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <div
@@ -142,38 +156,48 @@ export default function StemMixer({
               >
                 <Button
                   size="sm"
-                  variant={mode === 'original' ? 'secondary' : 'ghost'}
-                  aria-pressed={mode === 'original'}
-                  onClick={() => onModeChange('original')}
-                >
-                  Original mix
-                </Button>
-                <Button
-                  size="sm"
                   variant={mode === 'layers' ? 'secondary' : 'ghost'}
                   aria-pressed={mode === 'layers'}
                   onClick={() => onModeChange('layers')}
                 >
                   Layers
                 </Button>
+                <Button
+                  size="sm"
+                  variant={mode === 'original' ? 'secondary' : 'ghost'}
+                  aria-pressed={mode === 'original'}
+                  onClick={() => onModeChange('original')}
+                >
+                  Original mix
+                </Button>
               </div>
               <p className="text-xs text-muted-foreground">
                 {mode === 'layers'
-                  ? 'Mute any layer to hear the rest.'
-                  : 'Choose Layers to mute individual parts.'}
+                  ? 'Adjust each layer’s volume, mute it, or listen to it alone.'
+                  : 'Choose Layers to adjust volume or mute individual parts.'}
               </p>
             </div>
 
-            <div className="space-y-2.5">
+            <div ref={layersRef} className="relative space-y-2.5">
+              <span
+                className="pointer-events-none absolute inset-y-0 z-10 w-px bg-foreground/80"
+                style={{
+                  left: waveformBounds.width > 0
+                    ? waveformBounds.left + waveformBounds.width * (duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0)
+                    : 0,
+                }}
+                aria-hidden="true"
+              />
               {(state?.stems ?? []).map((stem) => (
                 <StemLayer
                   key={stem.id}
                   stem={stem}
-                  sampleRate={sampleRate}
                   mode={mode}
                   isMuted={Boolean(muted[stem.id])}
+                  volume={volumes[stem.id] ?? 1}
                   currentTime={currentTime}
                   onToggleMute={onToggleMute}
+                  onVolumeChange={onVolumeChange}
                   onSolo={onSolo}
                   onSeek={onSeek}
                 />

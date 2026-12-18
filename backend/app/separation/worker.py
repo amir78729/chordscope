@@ -5,14 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
 from app.separation.assets import verify_asset
-from app.separation.model import active_stems, separate, shared_headroom_gain
-from app.separation.protocol import emit_event
+from app.separation.model import ACTIVE_STEM_RMS_RATIO, HEADROOM, load_model, separate
+from app.separation.protocol import emit_event, is_valid_stem_id
 
 
 def _event(**values: object) -> None:
@@ -33,37 +34,106 @@ def probe(data_root: Path) -> int:
     return 0
 
 
+def write_layers(
+    source: Path,
+    output: Path,
+    infer: Callable[[np.ndarray], dict[str, np.ndarray]],
+    progress: Callable[[float], None],
+) -> tuple[list[dict[str, str]], float]:
+    """Stream 30 s chunks with 1 s context; peak and RMS use bounded blocks too.
+
+    Float WAV intermediates preserve headroom until the shared gain is known.
+    Context is cropped, retaining exactly one output frame per input frame.
+    """
+    output.mkdir(exist_ok=True)
+    writers: dict[str, sf.SoundFile] = {}
+    peaks: dict[str, float] = {}
+    squares: dict[str, float] = {}
+    try:
+        with sf.SoundFile(source) as handle:
+            sr, frames = handle.samplerate, handle.frames
+            if sr != 44100 or frames == 0 or frames > 1800 * sr:
+                raise ValueError(
+                    "Layer separation requires nonempty 44.1 kHz audio up to 30 minutes."
+                )
+            chunk, context = 30 * sr, sr
+            for start in range(0, frames, chunk):
+                end = min(start + chunk, frames)
+                left, right = max(0, start - context), min(frames, end + context)
+                handle.seek(left)
+                block = handle.read(right - left, dtype="float32", always_2d=True)
+                stereo = block[:, :2].T if block.shape[1] >= 2 else np.repeat(block.T, 2, axis=0)
+                if not np.all(np.isfinite(stereo)):
+                    raise ValueError("Audio contains invalid samples.")
+                layers = infer(stereo)
+                if not layers or (writers and layers.keys() != writers.keys()):
+                    raise ValueError("The model returned inconsistent layers.")
+                for name, samples in layers.items():
+                    if not is_valid_stem_id(name) or samples.shape != stereo.shape:
+                        raise ValueError("The model returned an invalid layer.")
+                    cropped = samples[:, start - left : end - left]
+                    if not np.all(np.isfinite(cropped)):
+                        raise ValueError("The model returned invalid samples.")
+                    if name not in writers:
+                        writers[name] = sf.SoundFile(
+                            output / f"{name}.float.wav",
+                            mode="w",
+                            samplerate=sr,
+                            channels=2,
+                            subtype="FLOAT",
+                        )
+                        peaks[name], squares[name] = 0.0, 0.0
+                    writers[name].write(cropped.T)
+                    peaks[name] = max(peaks[name], float(np.max(np.abs(cropped))))
+                    squares[name] += float(np.sum(np.square(cropped, dtype=np.float64)))
+                progress(end / frames)
+    finally:
+        for writer in writers.values():
+            writer.close()
+
+    loudest = max(squares.values())
+    peak = max(peaks.values())
+    gain = HEADROOM / peak if peak > HEADROOM else 1.0
+    entries = []
+    for name in writers:
+        intermediate = output / f"{name}.float.wav"
+        if squares[name] >= loudest * ACTIVE_STEM_RMS_RATIO**2:
+            with (
+                sf.SoundFile(intermediate) as reader,
+                sf.SoundFile(
+                    output / f"{name}.wav",
+                    mode="w",
+                    samplerate=sr,
+                    channels=2,
+                    subtype="PCM_24",
+                ) as writer,
+            ):
+                for block in reader.blocks(blocksize=65536, dtype="float32", always_2d=True):
+                    writer.write(block * gain)
+            entries.append(
+                {"id": name, "label": name.replace("_", " ").title(), "file": f"{name}.wav"}
+            )
+        intermediate.unlink()
+    return entries, gain
+
+
 def run(request_path: Path) -> int:
     request = json.loads(request_path.read_text())
     run_id = str(request["run_id"])
     _event(event="stage", run_id=run_id, stage="decoding", progress=None)
     source = Path(request["source"])
-    audio, sample_rate = sf.read(source, always_2d=True, dtype="float32")
-    if sample_rate != 44100:
-        raise RuntimeError("Worker inputs must be decoded at 44100 Hz by the service adapter.")
-    stereo = audio[:, :2].T if audio.shape[1] >= 2 else np.repeat(audio.T, 2, axis=0)
     asset = verify_asset(request_path.parents[2] / "models")
     if asset is None:
         raise RuntimeError("Verified model asset is missing.")
     _event(event="stage", run_id=run_id, stage="separating", progress=None)
-    stems = separate(stereo, str(asset))
-    gain = shared_headroom_gain(stems)
-    if gain != 1.0:
-        stems = {name: samples * gain for name, samples in stems.items()}
-    stems = active_stems(stems)
+    model = load_model(str(asset))
     output = request_path.parent / "output"
-    output.mkdir(exist_ok=True)
-    entries = []
-    for stem_id, samples in stems.items():
-        filename = f"{stem_id}.wav"
-        sf.write(output / filename, samples.T, 44100, subtype="PCM_24")
-        entries.append(
-            {
-                "id": stem_id,
-                "label": stem_id.replace("_", " ").title(),
-                "file": filename,
-            }
-        )
+    entries, gain = write_layers(
+        source,
+        output,
+        lambda audio: separate(audio, model),
+        lambda value: _event(event="progress", run_id=run_id, stage="separating", progress=value),
+    )
     (output / "manifest.json").write_text(
         json.dumps({"stems": entries, "shared_gain": gain, "sample_rate": 44100})
     )

@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Download, Volume2, VolumeX } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Slider } from '@/components/ui/slider';
 import { getStemWaveform, stemDownloadUrl } from '../api';
 import type { Stem, StemWaveform } from '../types';
 
 type StemLayerProps = {
   stem: Stem;
-  sampleRate: string | null;
   mode: 'original' | 'layers';
   isMuted: boolean;
+  volume: number;
   currentTime: number;
   onToggleMute: (id: string) => void;
+  onVolumeChange: (id: string, volume: number) => void;
   onSolo: (id: string) => void;
   onSeek: (time: number) => void;
 };
@@ -27,16 +29,18 @@ const waveformPath = (peaks: number[]): string =>
 
 export default function StemLayer({
   stem,
-  sampleRate,
   mode,
   isMuted,
+  volume,
   currentTime,
   onToggleMute,
+  onVolumeChange,
   onSolo,
   onSeek,
 }: StemLayerProps) {
   const [waveform, setWaveform] = useState<StemWaveform | null>(null);
   const [failed, setFailed] = useState(false);
+  const dragging = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,17 +66,42 @@ export default function StemLayer({
     : -1;
   const rawLevel = levelIndex >= 0 ? (waveform?.levels[levelIndex] ?? 0) : 0;
   const disabled = mode !== 'layers';
-  const level = !disabled && isMuted ? 0 : rawLevel;
+  const level = disabled ? rawLevel : isMuted ? 0 : rawLevel * volume;
   const circleStyle: CSSProperties = {
     transform: `scale(${0.28 + 0.72 * Math.min(1, level)})`,
     opacity: 0.5 + 0.5 * Math.min(1, level),
   };
 
-  const seekFromPointer = (event: MouseEvent<HTMLButtonElement>) => {
+  const seekFromClientX = (clientX: number, element: HTMLButtonElement) => {
     if (duration <= 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const rect = element.getBoundingClientRect();
+    const fraction = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
     onSeek(fraction * duration);
+  };
+
+  const seekFromPointer = (event: MouseEvent<HTMLButtonElement>) => {
+    seekFromClientX(event.clientX, event.currentTarget);
+  };
+
+  const startPointerSeek = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || duration <= 0) return;
+    dragging.current = true;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    seekFromClientX(event.clientX, event.currentTarget);
+  };
+
+  const updatePointerSeek = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!dragging.current || duration <= 0) return;
+    seekFromClientX(event.clientX, event.currentTarget);
+  };
+
+  const finishPointerSeek = (event: PointerEvent<HTMLButtonElement>) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    seekFromClientX(event.clientX, event.currentTarget);
   };
 
   const seekFromKeyboard = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -87,8 +116,8 @@ export default function StemLayer({
   };
 
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3 rounded-xl border bg-card/40 px-4 py-3.5 md:grid-cols-[auto_minmax(8rem,11rem)_minmax(0,1fr)_auto] md:gap-x-4">
-      <div className="relative flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 rounded-xl border bg-card/40 px-3 py-2.5 md:grid-cols-[auto_minmax(8rem,11rem)_minmax(0,1fr)] md:gap-x-4">
+      <div className="row-span-2 relative flex size-9 shrink-0 items-center justify-center" aria-hidden="true">
         <span className="absolute size-9 rounded-full border border-border" />
         <span
           className="block size-9 rounded-full bg-primary transition-transform duration-100 ease-out motion-reduce:transition-none"
@@ -96,24 +125,23 @@ export default function StemLayer({
         />
       </div>
 
-      <div className="min-w-0">
+      <div className="min-w-0 md:col-start-2 md:row-start-1">
         <p className="truncate text-sm font-medium">{stem.label}</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {isMuted && !disabled ? 'Muted' : mode === 'layers' ? 'In the layer mix' : 'Ready'}
-          {sampleRate ? (
-            <span className="text-muted-foreground/70"> · {sampleRate} WAV</span>
-          ) : null}
-        </p>
       </div>
 
-      <div className="col-span-3 min-w-0 md:col-span-1 md:col-start-3 md:row-start-1">
+      <div className="col-span-1 min-w-0 md:col-start-3 md:row-span-2 md:row-start-1">
         {waveform ? (
           <button
             type="button"
+            data-stem-waveform="true"
             className="relative block h-14 w-full min-w-0 cursor-pointer rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={`Seek using ${stem.label} waveform`}
             onClick={seekFromPointer}
             onKeyDown={seekFromKeyboard}
+            onPointerDown={startPointerSeek}
+            onPointerMove={updatePointerSeek}
+            onPointerUp={finishPointerSeek}
+            onPointerCancel={finishPointerSeek}
           >
             <svg
               className="pointer-events-none absolute inset-0 size-full text-muted-foreground/35"
@@ -132,11 +160,6 @@ export default function StemLayer({
             >
               <path d={path} fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
             </svg>
-            <span
-              className="pointer-events-none absolute inset-y-0 w-px bg-foreground/80"
-              style={{ left: `${progress * 100}%` }}
-              aria-hidden="true"
-            />
           </button>
         ) : (
           <div
@@ -148,7 +171,23 @@ export default function StemLayer({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 md:col-start-4 md:row-start-1">
+      <div className="col-span-2 flex flex-wrap items-center justify-start gap-2 md:col-span-1 md:col-start-2 md:row-start-2">
+        <div className="flex min-w-36 flex-1 items-center gap-2 md:flex-none">
+          <Slider
+            aria-label={`${stem.label} volume`}
+            aria-valuetext={`${Math.round(volume * 100)} percent`}
+            className="w-full max-w-28"
+            min={0}
+            max={100}
+            step={1}
+            value={[Math.round(volume * 100)]}
+            disabled={disabled}
+            onValueChange={([value]) => onVolumeChange(stem.id, value / 100)}
+          />
+          <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">
+            {Math.round(volume * 100)}%
+          </span>
+        </div>
         <Button
           variant={isMuted ? 'outline' : 'ghost'}
           size="icon-sm"

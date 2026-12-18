@@ -34,8 +34,10 @@ from app.separation.supervision import (
 from app.storage import (
     canonical_identity,
     delete_track,
+    get_track,
     list_stem_sets,
     prune_run_staging,
+    read_run_journal,
     reconcile_interrupted_runs,
     separation_jobs_root,
     source_sha256,
@@ -47,11 +49,13 @@ from app.storage import (
 logger = logging.getLogger(__name__)
 
 MAX_SEPARATION_SECONDS = 600
+MAX_MODEL_SECONDS = 1800
 MAX_WORKER_RSS_BYTES = 6 * 1024**3
 MODEL_SEPARATOR_VERSION = "htdemucs6s-local-1"
 _lock = threading.Lock()
 _jobs: dict[tuple[str, str], dict[str, Any]] = {}
 _active: tuple[str, str] | None = None
+_stopping = False
 
 
 def separation_methods() -> dict[str, Any]:
@@ -86,7 +90,7 @@ def separation_methods() -> dict[str, Any]:
                 },
                 "separator_version": MODEL_SEPARATOR_VERSION,
                 "sample_rate": 44100,
-                "max_duration_seconds": MAX_SEPARATION_SECONDS,
+                "max_duration_seconds": MAX_MODEL_SECONDS,
                 "settings": {"sample_rate": 44100, "device": "cpu"},
             },
         ],
@@ -101,9 +105,9 @@ def stem_state(track_id: str, method_id: str = "dsp") -> dict[str, Any]:
     sets = [_public_set(item) for item in list_stem_sets(track_id)]
     with _lock:
         job = _jobs.get((track_id, method_id))
-        if job and job["status"] == "processing":
+        if job and job["status"] in {"processing", "queued"}:
             return _state(
-                "processing",
+                job["status"],
                 method_id=method_id,
                 progress=job.get("progress"),
                 stage=job.get("stage"),
@@ -163,6 +167,9 @@ def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | 
     source = track_audio_path(track_id)
     if source is None or not source.is_file():
         return None
+    current = stem_state(track_id, method_id)
+    if current["status"] == "ready":
+        return current
     if method_id == "htdemucs" and not _candidate_available():
         return stem_state(track_id, method_id)
 
@@ -173,40 +180,41 @@ def start_separation(track_id: str, method_id: str = "dsp") -> dict[str, Any] | 
         if source is None or not source.is_file():
             return None
         existing = _jobs.get(key)
-        already_processing = bool(existing and existing["status"] == "processing")
-        global _active
-        if not already_processing and _active is not None:
-            active_track, active_method = _active
-            return _state(
-                "failed",
-                method_id=method_id,
-                error="Another track is being separated. Try again when it finishes.",
-                error_code="busy",
-                available_sets=[_public_set(item) for item in list_stem_sets(track_id)],
-                active_run={"track_id": active_track, "method_id": active_method},
-            )
-        if not already_processing:
+        if _stopping:
+            return _state("failed", method_id=method_id, error="The app is shutting down.")
+        if not existing or existing["status"] not in {"processing", "queued"}:
             run_id = str(uuid.uuid4())
-            _active = key
+            _jobs.pop(key, None)  # Retries join the end of the FIFO queue.
             _jobs[key] = {
-                "status": "processing",
+                "status": "queued",
                 "run_id": run_id,
                 "progress": None,
-                "stage": "validating",
+                "stage": None,
                 "error": None,
             }
-    if already_processing:
-        return stem_state(track_id, method_id)
-    _journal(track_id, method_id, run_id, status="processing", stage="validating")
-
-    thread = threading.Thread(
-        target=_run,
-        args=(track_id, method_id, run_id),
-        name=f"stem-separation-{track_id[:8]}",
-        daemon=True,
-    )
-    thread.start()
+            _journal(track_id, method_id, run_id, status="queued")
+        _start_next_locked()
     return stem_state(track_id, method_id)
+
+
+def _start_next_locked() -> None:
+    """Called with the admission/deletion lock; one worker owns the queue at a time."""
+    global _active
+    if _active is not None or _stopping:
+        return
+    for (track_id, method_id), job in _jobs.items():
+        if job["status"] != "queued":
+            continue
+        _active = (track_id, method_id)
+        job.update(status="processing", stage="validating")
+        _journal(track_id, method_id, job["run_id"], status="processing", stage="validating")
+        threading.Thread(
+            target=_run,
+            args=(track_id, method_id, job["run_id"]),
+            name=f"stem-separation-{track_id[:8]}",
+            daemon=True,
+        ).start()
+        return
 
 
 class TrackBusyError(Exception):
@@ -217,8 +225,7 @@ def delete_song(track_id: str) -> bool:
     """Serialize deletion with separation admission and discard stale job state."""
     with _lock:
         if (_active is not None and _active[0] == track_id) or any(
-            key[0] == track_id and job.get("status") == "processing"
-            for key, job in _jobs.items()
+            key[0] == track_id and job.get("status") == "processing" for key, job in _jobs.items()
         ):
             raise TrackBusyError(
                 "This song is being separated. Delete it after separation finishes."
@@ -253,6 +260,7 @@ def _run(track_id: str, method_id: str, run_id: str) -> None:
             global _active
             if _active == (track_id, method_id):
                 _active = None
+            _start_next_locked()
 
 
 def _run_dsp(track_id: str, source: Path, run_id: str) -> None:
@@ -339,12 +347,21 @@ def _run_dsp(track_id: str, source: Path, run_id: str) -> None:
 def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
     """Run the isolated worker once installed; worker module owns model imports."""
 
+    track = get_track(track_id)
+    if track and track["duration"] > MAX_MODEL_SECONDS:
+        raise StemSeparationError("Layer separation supports songs up to 30 minutes.")
     before_hash = source_sha256(source)
     python = Path(os.environ["CHORDSCOPE_MODEL_PYTHON"])
     request = separation_jobs_root() / run_id / "request.json"
     request.parent.mkdir(parents=True, exist_ok=True)
     _set_job(track_id, "htdemucs", stage="decoding", progress=0.05)
     model_source, frames = _decode_for_model(source, request.parent)
+    if frames > MAX_MODEL_SECONDS * 44100:
+        raise StemSeparationError("Layer separation supports songs up to 30 minutes.")
+    # Raw float intermediates + PCM output + atomic publication copy, with margin.
+    required_bytes = frames * 2 * 6 * (4 + 3 + 3) + 256 * 1024**2
+    if shutil.disk_usage(request.parent).free < required_bytes:
+        raise StemSeparationError("Not enough free disk space to generate this song's layers.")
     _set_job(track_id, "htdemucs", stage="separating", progress=None)
     request.write_text(
         json.dumps(
@@ -358,7 +375,7 @@ def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
             [str(python), "-m", "app.separation.worker", "run", "--request", str(request)],
             cwd=Path(__file__).parents[1],
             env=sanitized_env(),
-            timeout_seconds=max(120.0, MAX_SEPARATION_SECONDS * 10),
+            timeout_seconds=max(120.0, frames / 44100 * 10),
             max_rss_bytes=MAX_WORKER_RSS_BYTES,
             on_event=lambda event: _handle_worker_event(track_id, event),
         )
@@ -408,7 +425,14 @@ def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
         "source_sha256": before_hash,
         "method_id": "htdemucs",
         "separator_version": MODEL_SEPARATOR_VERSION,
-        "settings": {"sample_rate": 44100, "device": "cpu", "shifts": 0, "overlap": 0.25},
+        "settings": {
+            "sample_rate": 44100,
+            "device": "cpu",
+            "shifts": 0,
+            "overlap": 0.25,
+            "chunk_seconds": 30,
+            "context_seconds": 1,
+        },
         "runtime_fingerprint": str(python),
     }
     set_id = canonical_identity(identity)
@@ -482,6 +506,8 @@ def _decode_for_model(source: Path, job_dir: Path) -> tuple[Path, int]:
                 "44100",
                 "-ac",
                 "2",
+                "-t",
+                str(MAX_MODEL_SECONDS + 1),
                 "-c:a",
                 "pcm_s16le",
                 str(target),
@@ -585,6 +611,8 @@ def _fail(track_id: str, method_id: str, message: str, error_code: str) -> None:
 def reconcile_on_startup() -> list[str]:
     """Clear staging and mark runs abandoned by a previous process."""
 
+    global _stopping
+    _stopping = False
     try:
         interrupted = reconcile_interrupted_runs()
     except OSError:
@@ -592,13 +620,38 @@ def reconcile_on_startup() -> list[str]:
         return []
     for run_id in interrupted:
         logger.info("Marked interrupted separation run %s", run_id)
+    with _lock:
+        journals = sorted(
+            separation_jobs_root().glob("*/state.json"), key=lambda p: p.stat().st_mtime
+        )
+        for path in journals:
+            journal = read_run_journal(path.parent.name)
+            if not journal or journal.get("status") not in {"queued", "failed", "ready"}:
+                continue
+            track_id, method_id = journal.get("track_id"), journal.get("method_id")
+            if not track_id or method_id not in {"dsp", "htdemucs"} or not get_track(track_id):
+                continue
+            if journal["status"] == "ready":
+                _jobs.pop((track_id, method_id), None)
+                continue
+            _jobs[(track_id, method_id)] = {
+                "status": journal["status"],
+                "run_id": path.parent.name,
+                "progress": None,
+                "stage": None,
+                "error": journal.get("error"),
+                "error_code": journal.get("error_code"),
+            }
+        _start_next_locked()
     return interrupted
 
 
 def shutdown_active() -> None:
     """Stop supervised workers so no inference outlives the API process."""
 
-    global _active
+    global _active, _stopping
+    with _lock:
+        _stopping = True
     terminate_all()
     with _lock:
         active = _active

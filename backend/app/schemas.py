@@ -4,11 +4,49 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.separation.protocol import METHOD_IDS, STAGES, is_valid_stem_id
 
-StemStatus = Literal["unavailable", "idle", "processing", "ready", "failed"]
+StemStatus = Literal["unavailable", "idle", "queued", "processing", "ready", "failed"]
+
+
+class TimingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    bpm_override: float | None = Field(gt=0)
+    offset_ms: float
+
+
+class TrackNameUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    display_name: str = Field(min_length=1, max_length=255)
+
+    @field_validator("display_name")
+    @classmethod
+    def single_line(cls, value: str) -> str:
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("Song names must not contain control characters.")
+        return value
+
+
+class BookmarkInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    start: float = Field(ge=0)
+    end: float | None = Field(default=None, ge=0)
+    note: str = Field(min_length=1, max_length=4000)
+
+    @model_validator(mode="after")
+    def ordered_range(self) -> BookmarkInput:
+        if self.end is not None and self.end <= self.start:
+            raise ValueError("A bookmark's end must be after its start.")
+        return self
+
+
+class Bookmark(BookmarkInput):
+    id: str
 
 
 class ErrorDetail(BaseModel):

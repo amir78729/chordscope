@@ -1,4 +1,4 @@
-import type { StemState, StemWaveform, Track } from './types';
+import type { Bookmark, BookmarkInput, StemState, StemWaveform, TimingDetection, Track } from './types';
 
 let API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:9477';
 
@@ -25,6 +25,60 @@ export async function deleteTrack(id: string, signal?: AbortSignal): Promise<voi
   if (response.ok || response.status === 404) return;
   const payload = await response.json().catch(() => null) as { detail?: string } | null;
   throw new Error(payload?.detail ?? 'Could not delete this song. Try again.');
+}
+
+export async function renameTrack(id: string, name: string, signal?: AbortSignal): Promise<Track> {
+  const response = await fetch(`${API}/tracks/${encodeURIComponent(id)}/name`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ display_name: name }), signal,
+  });
+  if (!response.ok) throw new Error('Could not rename this song. Try again.');
+  return response.json() as Promise<Track>;
+}
+
+export async function saveTiming(id: string, bpm: number | null, offset: number, signal?: AbortSignal): Promise<Track> {
+  const response = await fetch(`${API}/tracks/${encodeURIComponent(id)}/timing`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bpm_override: bpm, offset_ms: offset }), signal,
+  });
+  if (!response.ok) throw new Error('Could not save timing. Your previous settings are still active.');
+  return response.json() as Promise<Track>;
+}
+
+export async function detectTiming(id: string, start: boolean, signal?: AbortSignal): Promise<TimingDetection> {
+  const response = await fetch(`${API}/tracks/${encodeURIComponent(id)}/timing/detection`, {
+    method: start ? 'POST' : 'GET', signal,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: string } | null;
+    throw new Error(body?.detail ?? 'Could not detect beat alignment.');
+  }
+  return response.json() as Promise<TimingDetection>;
+}
+
+async function bookmarkRequest(trackId: string, suffix = '', init?: RequestInit): Promise<Response> {
+  const response = await fetch(`${API}/tracks/${encodeURIComponent(trackId)}/bookmarks${suffix}`, init);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: unknown } | null;
+    throw new Error(typeof body?.detail === 'string' ? body.detail : 'Could not update bookmarks. Check your connection and try again.');
+  }
+  return response;
+}
+
+export async function getBookmarks(trackId: string, signal?: AbortSignal): Promise<Bookmark[]> {
+  return (await bookmarkRequest(trackId, '', { signal })).json() as Promise<Bookmark[]>;
+}
+
+export async function saveBookmark(trackId: string, value: BookmarkInput, id?: string, signal?: AbortSignal): Promise<Bookmark> {
+  const response = await bookmarkRequest(trackId, id ? `/${encodeURIComponent(id)}` : '', {
+    method: id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(value), signal,
+  });
+  return response.json() as Promise<Bookmark>;
+}
+
+export async function deleteBookmark(trackId: string, id: string, signal?: AbortSignal): Promise<void> {
+  await bookmarkRequest(trackId, `/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
 }
 
 export async function uploadTrack(file: File): Promise<Track> {

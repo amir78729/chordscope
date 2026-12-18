@@ -10,8 +10,19 @@
 - Librosa, NumPy, SciPy, SoundFile
 - SQLite via Python standard library
 - WaveSurfer.js for waveform rendering
+- Native Web Audio API for metronome clicks; no sample asset or new dependency.
+  `npm test` uses Node's test runner and the installed TypeScript compiler to test
+  beat-grid math and scheduling/cancellation with a fake audio context.
 
 ## Layer separation
+- The UI now requires local model layers for song preparation; imports enqueue
+  automatically, and existing unprepared songs enqueue when opened. HTDemucs
+  supports 30 minutes/500 MB imports, defaults playback to Layers, and streams
+  30-second chunks with 1-second context through one loaded model. Float WAV
+  intermediates permit full-song peak/RMS and one shared gain without holding the
+  complete song/layers in memory. Publication still copies atomically. Free-space
+  estimation includes intermediates/output/publication; inference timeouts scale
+  with duration and the 6 GiB worker memory cap remains. Internal DSP stays at 10 min.
 - Deterministic and model-free: librosa HPSS on mid/side channels, a 180 Hz bass low-pass, and a 120 Hz vocal high-pass.
 - Analysis/decoding sample rate is 22050 Hz; layers are written as 16-bit PCM WAV.
 - Stereo sources produce `vocals`, `drums`, `bass`, and `other`. Mono sources produce three layers (no `other`).

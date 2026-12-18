@@ -10,6 +10,29 @@ class AudioAnalysisError(Exception):
     pass
 
 
+def detect_timing(y: np.ndarray, sr: int) -> dict:
+    """Estimate a constant tempo and an anchor beat in seconds, without HTTP/storage."""
+    if y.size == 0 or float(np.sqrt(np.mean(np.square(y)))) < 1e-5:
+        return {"bpm": 0.0, "beat_offset": None}
+    hop_length = 512
+    tempo, beats = librosa.beat.beat_track(y=y, sr=sr, hop_length=hop_length)
+    bpm = float(np.asarray(tempo).reshape(-1)[0]) if np.size(tempo) else 0.0
+    anchor = (
+        float(librosa.frames_to_time(beats[0], sr=sr, hop_length=hop_length))
+        if len(beats)
+        else None
+    )
+    return {"bpm": round(bpm, 1), "beat_offset": anchor}
+
+
+def analyze_timing(path: Path) -> dict:
+    try:
+        y, sr = librosa.load(path, sr=22050, mono=True)
+    except Exception as exc:
+        raise AudioAnalysisError("Could not decode audio for beat alignment.") from exc
+    return detect_timing(y, sr)
+
+
 def analyze_audio(path: Path) -> dict:
     try:
         y, sr = librosa.load(path, sr=22050, mono=True)
@@ -27,12 +50,12 @@ def analyze_audio(path: Path) -> dict:
         return {
             "duration": round(duration, 3),
             "bpm": 0.0,
+            "beat_offset": None,
             "musical_key": "Unknown",
             "chords": [],
             "progression": [],
         }
-    tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-    bpm = float(np.asarray(tempo).reshape(-1)[0]) if np.size(tempo) else 0.0
+    timing = detect_timing(y, sr)
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
     profile = np.mean(chroma, axis=1)
     major_profile = np.array(
@@ -59,7 +82,7 @@ def analyze_audio(path: Path) -> dict:
     key = max(key_scores, key=lambda item: item[0])[1]
     return {
         "duration": round(duration, 3),
-        "bpm": round(bpm, 1),
+        **timing,
         "musical_key": key,
         # Retain empty fields for compatibility with existing analysis readers.
         "chords": [],

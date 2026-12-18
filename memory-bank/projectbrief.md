@@ -11,7 +11,9 @@ ChordScope is a local-first desktop application for single users who want to ins
 - Combined waveform, synchronized playback, and chord timeline.
 - Estimate advanced chord types, including extensions and inversions/slash chords.
 - Estimate BPM and musical key; show chord progression.
-- On-demand, local layer separation with original/layered playback and per-layer mute.
+- Required automatic local layer preparation for every import, Layers as the default
+  playback source, original playback available after preparation, per-layer volume
+  and mute. Support recordings up to 30 minutes within the 500 MB upload limit.
 - Guitar and piano chord diagrams.
 - Export analysis as TXT, CSV, and PDF.
 - Chord, key, and tempo analysis use traditional DSP. An optional local pretrained-separation prototype was explicitly approved on 2026-12-01; it does not change musical analysis or authorize cloud processing. No LLM, cloud API, account, or cloud storage.

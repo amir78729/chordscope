@@ -285,6 +285,7 @@ def reconcile_interrupted_runs() -> list[str]:
 def connect() -> sqlite3.Connection:
     db = sqlite3.connect(data_root() / "chordscope.sqlite3")
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
     db.execute("""CREATE TABLE IF NOT EXISTS tracks (
         id TEXT PRIMARY KEY,
         original_name TEXT NOT NULL,
@@ -295,6 +296,23 @@ def connect() -> sqlite3.Connection:
         musical_key TEXT NOT NULL,
         analysis_json TEXT NOT NULL,
         created_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS track_timing (
+        track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+        bpm_override REAL,
+        offset_ms REAL NOT NULL DEFAULT 0
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        start REAL NOT NULL CHECK (start >= 0),
+        end REAL CHECK (end > start),
+        note TEXT NOT NULL CHECK (length(trim(note)) BETWEEN 1 AND 4000)
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS bookmarks_track_start ON bookmarks(track_id, start)")
+    db.execute("""CREATE TABLE IF NOT EXISTS track_names (
+        track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+        display_name TEXT NOT NULL
     )""")
     db.commit()
     return db
@@ -320,14 +338,114 @@ def save_track(track: dict[str, Any]) -> None:
 
 def list_tracks() -> list[dict[str, Any]]:
     with connect() as db:
-        rows = db.execute("SELECT * FROM tracks ORDER BY created_at DESC").fetchall()
+        rows = db.execute("""SELECT tracks.*, bpm_override, offset_ms, display_name FROM tracks
+            LEFT JOIN track_timing ON tracks.id = track_timing.track_id
+            LEFT JOIN track_names ON tracks.id = track_names.track_id
+            ORDER BY created_at DESC""").fetchall()
     return [_row_to_track(row, include_analysis=False) for row in rows]
 
 
 def get_track(track_id: str) -> dict[str, Any] | None:
     with connect() as db:
-        row = db.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        row = db.execute(
+            """SELECT tracks.*, bpm_override, offset_ms, display_name FROM tracks
+            LEFT JOIN track_timing ON tracks.id = track_timing.track_id
+            LEFT JOIN track_names ON tracks.id = track_names.track_id
+            WHERE tracks.id = ?""",
+            (track_id,),
+        ).fetchone()
     return _row_to_track(row, include_analysis=True) if row else None
+
+
+def save_timing(track_id: str, bpm_override: float | None, offset_ms: float) -> bool:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone() is None:
+            return False
+        db.execute(
+            """INSERT INTO track_timing (track_id, bpm_override, offset_ms) VALUES (?, ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+            bpm_override = excluded.bpm_override, offset_ms = excluded.offset_ms""",
+            (track_id, bpm_override, offset_ms),
+        )
+    return True
+
+
+def rename_track(track_id: str, display_name: str) -> bool:
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone() is None:
+            return False
+        db.execute(
+            """INSERT INTO track_names (track_id, display_name) VALUES (?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET display_name = excluded.display_name""",
+            (track_id, display_name),
+        )
+    return True
+
+
+def save_detected_alignment(track_id: str, beat_offset: float | None) -> None:
+    # Read/modify/write under one transaction; never overwrite user timing edits.
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT analysis_json FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if row is None:
+            return  # Song deleted while detection was running.
+        analysis = json.loads(row["analysis_json"])
+        analysis["beat_offset"] = beat_offset
+        db.execute(
+            "UPDATE tracks SET analysis_json = ? WHERE id = ?", (json.dumps(analysis), track_id)
+        )
+
+
+def list_bookmarks(track_id: str) -> list[dict[str, Any]] | None:
+    with connect() as db:
+        if db.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone() is None:
+            return None
+        rows = db.execute(
+            "SELECT id, start, end, note FROM bookmarks WHERE track_id = ? ORDER BY start, id",
+            (track_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_bookmark(
+    track_id: str,
+    start: float,
+    end: float | None,
+    note: str,
+    bookmark_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Validate song-relative bounds and ownership under the same write transaction."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        track = db.execute("SELECT duration FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        if track is None:
+            return None
+        if start > track["duration"] or (end is not None and end > track["duration"]):
+            raise ValueError("Bookmark times must be within the song's duration.")
+        if bookmark_id is None:
+            bookmark_id = str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO bookmarks (id, track_id, start, end, note) VALUES (?, ?, ?, ?, ?)",
+                (bookmark_id, track_id, start, end, note),
+            )
+        else:
+            updated = db.execute(
+                "UPDATE bookmarks SET start = ?, end = ?, note = ? WHERE id = ? AND track_id = ?",
+                (start, end, note, bookmark_id, track_id),
+            )
+            if updated.rowcount == 0:
+                return None
+    return {"id": bookmark_id, "start": start, "end": end, "note": note}
+
+
+def delete_bookmark(track_id: str, bookmark_id: str) -> bool:
+    with connect() as db:
+        result = db.execute(
+            "DELETE FROM bookmarks WHERE id = ? AND track_id = ?", (bookmark_id, track_id)
+        )
+    return result.rowcount > 0
 
 
 def delete_track(track_id: str) -> bool:
@@ -369,16 +487,25 @@ def delete_track(track_id: str) -> bool:
 
 
 def _row_to_track(row: sqlite3.Row, include_analysis: bool) -> dict[str, Any]:
+    analysis = json.loads(row["analysis_json"])
     result = {
         "id": row["id"],
         "original_name": row["original_name"],
+        "display_name": row["display_name"] or row["original_name"],
         "duration": row["duration"],
-        "bpm": row["bpm"],
+        "bpm": row["bpm_override"] if row["bpm_override"] is not None else row["bpm"],
+        "detected_bpm": row["bpm"],
+        "timing": {
+            "bpm_override": row["bpm_override"],
+            "offset_ms": row["offset_ms"] or 0.0,
+            "detected_beat_offset": analysis.get("beat_offset"),
+            "detection_complete": "beat_offset" in analysis,
+        },
         "musical_key": row["musical_key"],
         "created_at": row["created_at"],
         "audio_url": f"/audio/{row['stored_name']}",
         "cover_url": f"/tracks/{row['id']}/cover",
     }
     if include_analysis:
-        result["analysis"] = json.loads(row["analysis_json"])
+        result["analysis"] = analysis
     return result

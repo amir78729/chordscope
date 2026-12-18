@@ -17,15 +17,22 @@ import {
 } from '@/components/ui/sidebar';
 import type { Track } from '@/types';
 import TrackArtwork from './TrackArtwork';
+import SongMenu from './SongMenu';
+import type { SongAction } from './SongMenu';
 
 type Props = {
   tracks: Track[];
   selectedId?: string;
   loading: boolean;
   onImport: () => void;
+  onAction: (track: Track, action: SongAction) => void;
+  actionsDisabled: boolean;
+  playbackReady: boolean;
+  playing: boolean;
+  mode: 'layers' | 'original';
 };
 
-export default function AppSidebar({ tracks, selectedId, loading, onImport }: Props) {
+export default function AppSidebar({ tracks, selectedId, loading, onImport, onAction, actionsDisabled, playbackReady, playing, mode }: Props) {
   return (
     <Sidebar collapsible="offcanvas">
       <SidebarHeader>
@@ -54,24 +61,28 @@ export default function AppSidebar({ tracks, selectedId, loading, onImport }: Pr
             <SidebarMenu>
               {tracks.map((track) => (
                 <SidebarMenuItem key={track.id}>
+                  <SongMenu track={track} onAction={onAction} disabled={actionsDisabled}
+                    canPlayback={selectedId === track.id && playbackReady}
+                    playing={selectedId === track.id && playing} mode={selectedId === track.id ? mode : undefined}>
                   <SidebarMenuButton
                     asChild
                     isActive={selectedId === track.id}
-                    tooltip={track.original_name}
-                    className="h-auto gap-2 py-2"
+                    tooltip={track.display_name}
+                    className="h-auto gap-2 py-2 pr-9"
                   >
                     <Link to={`/tracks/${encodeURIComponent(track.id)}`} aria-current={selectedId === track.id ? 'page' : undefined}>
                       <TrackArtwork coverUrl={track.cover_url} className="size-7 rounded-md">
                         <Music2 className="size-3.5" />
                       </TrackArtwork>
                       <span className="grid min-w-0 flex-1 leading-tight">
-                        <span className="truncate text-sm font-medium">{track.original_name}</span>
+                        <span className="truncate text-sm font-medium">{track.display_name}</span>
                         <span className="truncate text-xs text-muted-foreground">
-                          {track.musical_key} · {Math.round(track.bpm)} BPM
+                          {track.musical_key} · {track.bpm > 0 ? `${track.bpm} BPM` : 'Unknown tempo'}
                         </span>
                       </span>
                     </Link>
                   </SidebarMenuButton>
+                  </SongMenu>
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>
