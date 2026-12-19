@@ -136,6 +136,9 @@ support and embedded artwork; WAV files work without a separate Python
 installation. Signing and notarization credentials are not configured yet, so
 macOS and Windows may show their normal warnings for an unsigned application.
 
+The desktop release uses a shared Web Audio mixer for instrument layers. This
+keeps layer timing and volume mixing stable in the packaged Tauri application.
+
 Install Rust with `rustup` if it is not already available:
 
 ```bash
