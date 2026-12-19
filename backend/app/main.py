@@ -313,9 +313,10 @@ async def upload_track(file: UploadFile = File(...)) -> dict:  # noqa: B008
             "analysis": analysis,
         }
         save_track(record)
-        # A separation/setup failure retains the imported song for an explicit retry.
+        # The bundled DSP separator works on a clean install. The optional local
+        # model remains available through the separation API when configured.
         try:
-            start_separation(track_id, "htdemucs")
+            start_separation(track_id, "dsp")
         except Exception:
             logger.exception("Could not queue layers for imported song %s", track_id)
         result = get_track(track_id)

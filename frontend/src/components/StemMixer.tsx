@@ -106,7 +106,7 @@ export default function StemMixer({
               {status === 'queued' ? 'Queued' : 'Separating'}
             </Badge>
           ) : (
-            <Badge variant="outline" className="font-normal">Local model estimate</Badge>
+            <Badge variant="outline" className="font-normal">DSP estimate</Badge>
           )}
         </CardAction>
       </CardHeader>
@@ -150,9 +150,9 @@ export default function StemMixer({
         {status === 'unavailable' && (
           <div className="space-y-2" role="alert">
             <p className="text-sm text-muted-foreground">
-              {state?.error ?? 'This local separation method is not configured.'}
+              {state?.error ?? 'This separation method is not configured.'}
             </p>
-            <p className="text-xs text-muted-foreground">Your imported song is kept. Configure the local model, then retry to prepare it for playback.</p>
+            <p className="text-xs text-muted-foreground">Your imported song is kept. Retry to prepare its instrument layers for playback.</p>
             <Button variant="outline" onClick={onSeparate} disabled={starting}><Layers /> Retry layers</Button>
             {state?.available_sets.length ? (
               <p className="text-xs text-muted-foreground">Saved layer sets remain available to play.</p>
@@ -231,7 +231,7 @@ export default function StemMixer({
 
             <div className="space-y-1">
               <p className="text-xs leading-relaxed text-muted-foreground">
-                Local model layers are estimates, not isolated studio stems. Expect remaining bleed, missing detail, and artifacts.
+                DSP layers are estimates, not isolated studio stems. Expect remaining bleed, missing detail, and artifacts.
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 Downloads are the stored lossless WAV files — served directly, never re-encoded.

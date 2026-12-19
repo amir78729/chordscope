@@ -15,9 +15,9 @@
   beat-grid math and scheduling/cancellation with a fake audio context.
 
 ## Layer separation
-- The UI now requires local model layers for song preparation; imports enqueue
-  automatically, and existing unprepared songs enqueue when opened. HTDemucs
-  supports 30 minutes/500 MB imports, defaults playback to Layers, and streams
+- The UI uses bundled DSP layers for clean-install song preparation; imports enqueue
+  automatically, and existing unprepared songs enqueue when opened. The optional
+  HTDemucs prototype supports 30 minutes/500 MB imports, defaults playback to Layers, and streams
   30-second chunks with 1-second context through one loaded model. Float WAV
   intermediates permit full-song peak/RMS and one shared gain without holding the
   complete song/layers in memory. Publication still copies atomically. Free-space
@@ -66,3 +66,8 @@ FFmpeg and optional model runtime/assets remain external. The standard
 launches. The macOS arm64 release `.app` build and packaged API startup/application
 quit smoke test passed on 2026-12-17. Cross-platform clean installs, window-close
 interaction, active-worker teardown and signing remain release checks.
+`.github/workflows/release.yml` builds native macOS and Windows installers on
+`v*` tags, collects checksums, and creates one draft GitHub release after both
+platform jobs complete. It can be dispatched for an existing tag. The
+PyInstaller sidecar builder uses the platform-specific data-file separator
+required by Windows. FFmpeg, signing, and notarization remain external.

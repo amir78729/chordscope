@@ -36,7 +36,7 @@ def _upload(client: TestClient, path) -> dict:
 def _wait_for_completion(client: TestClient, track_id: str, seconds: float = 60.0) -> dict:
     deadline = time.monotonic() + seconds
     state = client.get(f"/tracks/{track_id}/stems").json()
-    while state["status"] == "processing" and time.monotonic() < deadline:
+    while state["status"] in {"queued", "processing"} and time.monotonic() < deadline:
         time.sleep(0.1)
         state = client.get(f"/tracks/{track_id}/stems").json()
     return state
@@ -48,11 +48,10 @@ def test_separation_reports_progress_and_caches_stems(client, tmp_path) -> None:
     track = _upload(client, song)
 
     initial = client.get(f"/tracks/{track['id']}/stems").json()
-    assert initial["status"] == "idle"
-    assert initial["stems"] == []
+    assert initial["status"] in {"queued", "processing", "ready"}
 
     started = client.post(f"/tracks/{track['id']}/stems").json()
-    assert started["status"] in {"processing", "ready"}
+    assert started["status"] in {"queued", "processing", "ready"}
 
     state = _wait_for_completion(client, track["id"])
     assert state["status"] == "ready", state

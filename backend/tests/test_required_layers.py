@@ -51,19 +51,26 @@ def test_import_queues_layers_without_manual_request(library, monkeypatch):
     monkeypatch.setattr(main, "start_separation", lambda tid, method: calls.append((tid, method)))
     response = upload(library)
     assert response.status_code == 200
-    assert calls == [(response.json()["id"], "htdemucs")]
+    assert calls == [(response.json()["id"], "dsp")]
 
 
-def test_missing_model_keeps_pending_import_and_long_import_is_rejected(library, monkeypatch):
+def test_bundled_layers_work_without_model_and_long_import_is_rejected(library, monkeypatch):
     from app import main
 
+    calls = []
+    monkeypatch.setattr(main, "start_separation", lambda tid, method: calls.append((tid, method)))
     monkeypatch.setattr(
         main, "analyze_audio", lambda _: {"duration": 601, "bpm": 120, "musical_key": "Unknown"}
     )
     response = upload(library)
     target = response.json()["id"]
     assert get_track(target) is not None
-    assert library.get(f"/tracks/{target}/stems?method=htdemucs").json()["status"] == "unavailable"
+    assert library.get(f"/tracks/{target}/stems?method=dsp").json()["status"] in {
+        "idle",
+        "processing",
+        "ready",
+    }
+    assert calls == [(target, "dsp")]
     monkeypatch.setattr(main, "analyze_audio", lambda _: {"duration": 1800.1})
     response = upload(library)
     assert response.status_code == 422

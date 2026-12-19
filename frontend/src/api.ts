@@ -92,14 +92,16 @@ export async function uploadTrack(file: File): Promise<Track> {
   return response.json() as Promise<Track>;
 }
 
-const LOCAL_MODEL_METHOD = 'htdemucs';
+// DSP is bundled with the desktop release and works on a clean install. The
+// optional local model is still exposed by the backend for development.
+const DEFAULT_SEPARATION_METHOD = 'dsp';
 
 export async function getStemState(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${LOCAL_MODEL_METHOD}`);
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${DEFAULT_SEPARATION_METHOD}`);
 }
 
 export async function startStemSeparation(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${LOCAL_MODEL_METHOD}`, { method: 'POST' });
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${DEFAULT_SEPARATION_METHOD}`, { method: 'POST' });
 }
 
 async function stemRequest(path: string, init?: RequestInit): Promise<StemState> {

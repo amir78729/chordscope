@@ -18,6 +18,7 @@ def main() -> None:
         if line.startswith("host: ")
     )
     suffix = ".exe" if sys.platform == "win32" else ""
+    data_separator = ";" if sys.platform == "win32" else ":"
     subprocess.run(
         [
             sys.executable,
@@ -46,7 +47,7 @@ def main() -> None:
             "app",
             # The separately installed model Python needs the app's worker sources.
             "--add-data",
-            f"{root / 'backend' / 'app'}:app",
+            f"{root / 'backend' / 'app'}{data_separator}app",
             str(root / "backend" / "desktop_entry.py"),
         ],
         cwd=root,

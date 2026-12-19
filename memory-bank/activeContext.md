@@ -74,7 +74,7 @@ creation, reload persistence, editing/reordering, deletion, and seek preserving
 paused/playing state with synthetic layer playback. Build emits a >500 kB chunk
 size advisory; native desktop interaction was not separately exercised.
 
-Layer preparation is now mandatory: imports enqueue HTDemucs automatically, older
+Layer preparation is now automatic with bundled DSP: imports enqueue DSP automatically, older
 songs without layers enqueue on opening, and playback stays disabled until ready.
 Layers is the default source; Original mix is an explicit choice after preparation.
 Setup/processing failures retain the imported song with retry. FIFO waiting jobs

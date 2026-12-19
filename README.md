@@ -16,8 +16,8 @@ waveform playback and local instrument-layer separation.
   and click-to-seek navigation.
 - Editable per-song display names. Rename from the song header or sidebar menu;
   the imported filename and managed audio path remain unchanged.
-- Automatic local instrument-layer generation for every imported song, with Layers
-  selected by default and an Original mix switch available after preparation.
+- Automatic bundled DSP instrument-layer generation for every imported song, with
+  Layers selected by default and an Original mix switch available after preparation.
 - Per-layer volume sliders (0–100%) in Layers mode. Levels apply immediately and
   stay set while the song is open, including when using Mute, Only, or switching
   playback sources. Reopening the song resets levels to 100%; downloaded WAVs are
@@ -45,9 +45,9 @@ The API binds to `127.0.0.1` only. No account, cloud service, remote inference A
 `GET /tracks/{id}/stems?method=...` reports progress or the retained result.
 `GET /separation-methods` reports which methods are available.
 
-- **DSP** (internal comparison endpoint): harmonic/percussive separation plus mid/side center extraction at
+- **DSP** (bundled desktop method): harmonic/percussive separation plus mid/side center extraction at
   22.05 kHz. Fast, deterministic, and approximate.
-- **htdemucs** (required for song preparation): the HTDemucs model running in an isolated
+- **htdemucs** (optional local prototype): the HTDemucs model running in an isolated
   CPU worker environment. Produces 44.1 kHz stereo 24-bit layers. It requires an
   explicitly installed model asset; nothing is downloaded at inference time.
 
@@ -57,7 +57,7 @@ layers. Model separation supports tracks up to 30 minutes; the internal DSP
 comparison remains limited to 10 minutes. See "Current limitations" for quality
 expectations.
 
-New imports queue model separation automatically. Existing songs without layers
+New imports queue bundled DSP separation automatically. Existing songs without layers
 queue it when opened. One song is processed at a time; waiting jobs are saved and
 resume after an app restart. Processing interrupted by shutdown is shown as failed
 with an explicit retry. Queued songs can be deleted; active jobs must finish before
@@ -65,9 +65,8 @@ deletion. Reopening songs with cached layers reuses those layers.
 
 Playback waits for layers to be ready and opens with **Layers** selected. The
 **Original mix** remains available after preparation. There is no manual opt-in
-separation step. If the model is unavailable or generation fails, the imported
-song is retained with a setup/error message and a retry action; it remains pending
-until layers are ready. Failed layer playback stops with an error instead of
+separation step. If generation fails, the imported song is retained with an
+error message and a retry action. Failed layer playback stops with an error instead of
 silently switching sources.
 
 The model worker processes 30-second chunks with one second of surrounding context,
@@ -109,6 +108,26 @@ a private local experiment, not a redistribution-ready feature.
 - Node.js 20+
 - Rust stable and the Tauri 2 platform prerequisites
 - FFmpeg available on PATH for broad MP3/M4A/FLAC decoding support
+
+## Desktop releases
+
+Pushing a tag beginning with `v` starts the GitHub Actions release workflow. It
+builds the native API sidecar and Tauri installers on separate macOS and Windows
+runners, collects SHA-256 checksums, and attaches everything to one draft GitHub
+release. Review and publish the draft from the repository's Releases page.
+
+The workflow can also be started manually for an existing tag from the Actions
+page. The tag must already exist in the repository. Builds are native per runner;
+the macOS artifact uses the architecture provided by the selected GitHub-hosted
+runner and the Windows artifact targets the hosted Windows runner.
+
+Download the `.dmg` installer on macOS or the `.msi`/`-setup.exe` installer on
+Windows. A zipped macOS application is also provided as a fallback. Release
+builds include the bundled DSP analyzer and do not require Python or the optional
+HTDemucs model runtime. FFmpeg is still used when available for broad codec
+support and embedded artwork; WAV files work without a separate Python
+installation. Signing and notarization credentials are not configured yet, so
+macOS and Windows may show their normal warnings for an unsigned application.
 
 Install Rust with `rustup` if it is not already available:
 
