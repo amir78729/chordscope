@@ -75,4 +75,7 @@ after verifying that it is still a draft. Because GitHub suppresses follow-on
 workflow events created by the default Actions token, the promotion workflow also
 checks merged approval PRs every five minutes and supports manual dispatch. The
 PyInstaller sidecar builder uses the platform-specific data-file separator
-required by Windows. FFmpeg, signing, and notarization remain external.
+required by Windows. The release workflow now fails before upload when Apple
+signing credentials are absent or the macOS bundle fails strict verification.
+The required GitHub secrets are documented in the README. FFmpeg and the
+credentials themselves remain external.
