@@ -48,23 +48,48 @@ export default function StemMixer({
   onSeek,
 }: StemMixerProps) {
   const layersRef = useRef<HTMLDivElement>(null);
+  const waveformBoundsRef = useRef({ left: 0, width: 0 });
   const [waveformBounds, setWaveformBounds] = useState({ left: 0, width: 0 });
   const status = state?.status ?? 'loading';
   const progress = state?.progress === null || state?.progress === undefined ? null : Math.round(state.progress * 100);
   useEffect(() => {
     const container = layersRef.current;
-    const waveform = container?.querySelector<HTMLElement>('[data-stem-waveform="true"]');
-    if (!container || !waveform) return;
+    if (!container) return;
+    let observedWaveform: HTMLElement | null = null;
+    let observer: ResizeObserver;
     const measure = () => {
+      const waveform = container.querySelector<HTMLElement>('[data-stem-waveform="true"]');
+      if (!waveform) {
+        if (waveformBoundsRef.current.left !== 0 || waveformBoundsRef.current.width !== 0) {
+          waveformBoundsRef.current = { left: 0, width: 0 };
+          setWaveformBounds({ left: 0, width: 0 });
+        }
+        return;
+      }
       const containerBox = container.getBoundingClientRect();
       const waveformBox = waveform.getBoundingClientRect();
-      setWaveformBounds({ left: waveformBox.left - containerBox.left, width: waveformBox.width });
+      const next = { left: waveformBox.left - containerBox.left, width: waveformBox.width };
+      if (next.left !== waveformBoundsRef.current.left || next.width !== waveformBoundsRef.current.width) {
+        waveformBoundsRef.current = next;
+        setWaveformBounds(next);
+      }
+      if (observedWaveform !== waveform) {
+        if (observedWaveform) observer.unobserve(observedWaveform);
+        observedWaveform = waveform;
+        observer.observe(waveform);
+      }
     };
+    observer = new ResizeObserver(measure);
     measure();
-    const observer = new ResizeObserver(measure);
     observer.observe(container);
-    observer.observe(waveform);
-    return () => observer.disconnect();
+    const mutations = new MutationObserver(measure);
+    mutations.observe(container, { childList: true, subtree: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      mutations.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, [state?.stems.length, mode]);
 
   return (
