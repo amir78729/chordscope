@@ -49,7 +49,9 @@ jobs:
 
           while IFS= read -r tag; do
             [[ -z "$tag" ]] && continue
-            release_id="$(gh api "repos/${REPOSITORY}/releases/tags/${tag}" --jq '.id' 2>/dev/null || echo '')"
+            release_id="$(gh api "repos/${REPOSITORY}/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"${tag}\" and .draft == true) | .id" \
+              | head -1)"
             if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
               echo "No release found for ${tag}; skipping."
               continue
