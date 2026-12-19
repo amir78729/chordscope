@@ -49,8 +49,11 @@ jobs:
 
           while IFS= read -r tag; do
             [[ -z "$tag" ]] && continue
-            release_id="$(gh api "repos/${REPOSITORY}/releases/tags/${tag}" --jq '.id' 2>/dev/null || true)"
-            [[ -n "$release_id" ]] || continue
+            release_id="$(gh api "repos/${REPOSITORY}/releases/tags/${tag}" --jq '.id' 2>/dev/null || echo '')"
+            if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+              echo "No release found for ${tag}; skipping."
+              continue
+            fi
             is_draft="$(gh api "repos/${REPOSITORY}/releases/${release_id}" --jq '.draft')"
             [[ "$is_draft" == "true" ]] || continue
 
