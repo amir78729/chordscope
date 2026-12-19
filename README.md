@@ -128,21 +128,15 @@ page. The tag must already exist in the repository. Builds are native per runner
 the macOS artifact uses the architecture provided by the selected GitHub-hosted
 runner and the Windows artifact targets the hosted Windows runner.
 
-Download the `.dmg` installer on macOS or the `.msi`/`-setup.exe` installer on
-Windows. A zipped macOS application is also provided as a fallback. Release
-builds include the bundled DSP analyzer and do not require Python or the optional
-HTDemucs model runtime. FFmpeg is still used when available for broad codec
-support and embedded artwork; WAV files work without a separate Python
-installation. The release workflow requires Apple Developer ID signing secrets
-before it uploads a macOS artifact; this prevents Gatekeeper-rejected “damaged”
-downloads. Windows signing can be added separately.
-
-Configure these GitHub Actions secrets before creating a macOS release:
-`APPLE_CERTIFICATE` (base64 encoded Developer ID Application `.p12`),
-`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (the full Developer ID
-Application identity), `APPLE_ID`, `APPLE_PASSWORD` (an Apple app-specific
-password), and `APPLE_TEAM_ID`. The workflow verifies the signed bundle before
-uploading it.
+Download the unsigned `.app.zip` on macOS or the `.msi`/`-setup.exe` installer
+on Windows. macOS releases omit the ad-hoc-signed DMG because macOS reports that
+artifact as “damaged.” After extracting the ZIP, Control-click `ChordScope.app`,
+choose **Open**, and confirm **Open**. If macOS still blocks it, run
+`xattr -dr com.apple.quarantine /path/to/ChordScope.app` once, then open it again.
+Release builds include the bundled DSP analyzer and do not require Python or the
+optional HTDemucs model runtime. FFmpeg is still used when available for broad
+codec support and embedded artwork; WAV files work without a separate Python
+installation.
 
 The desktop release uses a shared Web Audio mixer for instrument layers. This
 keeps layer timing and volume mixing stable in the packaged Tauri application.

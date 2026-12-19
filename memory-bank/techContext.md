@@ -75,7 +75,7 @@ after verifying that it is still a draft. Because GitHub suppresses follow-on
 workflow events created by the default Actions token, the promotion workflow also
 checks merged approval PRs every five minutes and supports manual dispatch. The
 PyInstaller sidecar builder uses the platform-specific data-file separator
-required by Windows. The release workflow now fails before upload when Apple
-signing credentials are absent or the macOS bundle fails strict verification.
-The required GitHub secrets are documented in the README. FFmpeg and the
-credentials themselves remain external.
+required by Windows. Without Apple credentials, the release collector removes
+ad-hoc signatures and publishes only an unsigned macOS `.app.zip`; the generated
+DMG is omitted because Gatekeeper reports it as damaged. FFmpeg and Apple
+signing/notarization remain external.

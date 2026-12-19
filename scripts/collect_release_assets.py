@@ -6,6 +6,8 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 
@@ -24,7 +26,11 @@ def main() -> None:
 
     assets: list[Path] = []
     for path in bundle_dir.rglob("*"):
-        if path.is_file() and path.suffix.lower() in INSTALLER_SUFFIXES:
+        if (
+            path.is_file()
+            and path.suffix.lower() in INSTALLER_SUFFIXES
+            and not (sys.platform == "darwin" and path.suffix.lower() == ".dmg")
+        ):
             destination = output_dir / f"{prefix}-{path.name}"
             shutil.copy2(path, destination)
             assets.append(destination)
@@ -32,19 +38,24 @@ def main() -> None:
     for app in bundle_dir.rglob("*.app"):
         if not app.is_dir():
             continue
-        destination = output_dir / f"{prefix}-{app.stem}.app.zip"
-        subprocess.run(
-            [
-                "ditto",
-                "-c",
-                "-k",
-                "--sequesterRsrc",
-                "--keepParent",
-                str(app),
-                str(destination),
-            ],
-            check=True,
-        )
+        with tempfile.TemporaryDirectory() as temporary:
+            unsigned_app = Path(temporary) / app.name
+            shutil.copytree(app, unsigned_app)
+            if sys.platform == "darwin":
+                _remove_macos_signatures(unsigned_app)
+            destination = output_dir / f"{prefix}-{app.stem}.app.zip"
+            subprocess.run(
+                [
+                    "ditto",
+                    "-c",
+                    "-k",
+                    "--sequesterRsrc",
+                    "--keepParent",
+                    str(unsigned_app),
+                    str(destination),
+                ],
+                check=True,
+            )
         assets.append(destination)
 
     if not assets:
@@ -59,6 +70,20 @@ def main() -> None:
         encoding="utf-8",
     )
     print(f"Collected {len(assets)} installer(s) in {output_dir}")
+
+
+def _remove_macos_signatures(app: Path) -> None:
+    for path in sorted(app.rglob("*"), reverse=True):
+        if path.is_dir() and path.name == "_CodeSignature":
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.is_file():
+            file_type = subprocess.run(
+                ["file", "-b", str(path)], capture_output=True, text=True, check=True
+            ).stdout
+            if "Mach-O" in file_type:
+                subprocess.run(["codesign", "--remove-signature", str(path)], check=False)
+    subprocess.run(["codesign", "--remove-signature", str(app)], check=False)
+    subprocess.run(["xattr", "-cr", str(app)], check=True)
 
 
 if __name__ == "__main__":
