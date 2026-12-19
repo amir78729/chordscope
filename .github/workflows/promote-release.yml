@@ -1,0 +1,61 @@
+name: Publish approved desktop release
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (for example, v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish merged release approval
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/promote-v'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PROMOTION_BRANCH: ${{ github.event.pull_request.head.ref }}
+          MANUAL_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            tags="${PROMOTION_BRANCH#release/promote-}"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            tags="$MANUAL_TAG"
+          else
+            # A PR created with GITHUB_TOKEN does not emit another workflow event.
+            # Poll merged promotion PRs so merging still publishes the release.
+            tags="$(gh api "repos/${REPOSITORY}/pulls?state=closed&base=main&per_page=100" \
+              --jq '.[] | select(.merged_at != null and (.head.ref | startswith("release/promote-v"))) | .head.ref | sub("^release/promote-"; "")')"
+          fi
+
+          while IFS= read -r tag; do
+            [[ -z "$tag" ]] && continue
+            release_id="$(gh api "repos/${REPOSITORY}/releases/tags/${tag}" --jq '.id' 2>/dev/null || true)"
+            [[ -n "$release_id" ]] || continue
+            is_draft="$(gh api "repos/${REPOSITORY}/releases/${release_id}" --jq '.draft')"
+            [[ "$is_draft" == "true" ]] || continue
+
+            gh api --method PATCH "repos/${REPOSITORY}/releases/${release_id}" \
+              --field draft=false \
+              --field prerelease=false
+            echo "Published ${tag}"
+          done <<< "$tags"

@@ -116,6 +116,13 @@ builds the native API sidecar and Tauri installers on separate macOS and Windows
 runners, collects SHA-256 checksums, and attaches everything to one draft GitHub
 release. Review and publish the draft from the repository's Releases page.
 
+After the draft release is created, the workflow opens a **Publish ChordScope
+`vX.Y.Z`** pull request. Review the draft assets and merge that PR to publish the
+release. The merge workflow verifies that the matching release is still a draft
+before making it public. GitHub may suppress the immediate merge event when the
+PR was created by Actions, so a scheduled check also promotes merged approval PRs
+within five minutes. You can run that promotion manually from Actions if needed.
+
 The workflow can also be started manually for an existing tag from the Actions
 page. The tag must already exist in the repository. Builds are native per runner;
 the macOS artifact uses the architecture provided by the selected GitHub-hosted

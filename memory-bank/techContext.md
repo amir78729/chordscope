@@ -69,5 +69,10 @@ interaction, active-worker teardown and signing remain release checks.
 `.github/workflows/release.yml` builds native macOS and Windows installers on
 `v*` tags, collects checksums, and creates one draft GitHub release after both
 platform jobs complete. It can be dispatched for an existing tag. The
+workflow then opens a release approval PR; merging that PR runs
+`.github/workflows/promote-release.yml`, which publishes the matching draft only
+after verifying that it is still a draft. Because GitHub suppresses follow-on
+workflow events created by the default Actions token, the promotion workflow also
+checks merged approval PRs every five minutes and supports manual dispatch. The
 PyInstaller sidecar builder uses the platform-specific data-file separator
 required by Windows. FFmpeg, signing, and notarization remain external.
