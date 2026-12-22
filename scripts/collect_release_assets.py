@@ -10,7 +10,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-
 INSTALLER_SUFFIXES = {".dmg", ".exe", ".msi", ".appimage", ".deb", ".rpm"}
 
 
@@ -62,13 +61,13 @@ def main() -> None:
         raise SystemExit(f"No installable bundles found under {bundle_dir}")
 
     checksums = output_dir / f"{prefix}-SHA256SUMS.txt"
-    checksums.write_text(
-        "".join(
-            f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n"
-            for asset in sorted(assets)
-        ),
-        encoding="utf-8",
-    )
+    with checksums.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(
+            "".join(
+                f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n"
+                for asset in sorted(assets)
+            )
+        )
     print(f"Collected {len(assets)} installer(s) in {output_dir}")
 
 
