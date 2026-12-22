@@ -374,4 +374,4 @@ cd frontend && npm run typecheck && npm run build
 ## License
 ChordScope is released under the [MIT License](LICENSE).
 
-The MIT License covers ChordScope's own source code only. Bundled audio codecs, third-party dependencies, and optional model weights keep their own licenses; review them before packaging or redistributing builds.
+The MIT License covers ChordScope's own source code only. Third-party dependencies keep their own licenses. [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) lists what ships in desktop builds and what each license requires. That includes LGPL libsndfile and libsoxr in the Python sidecar. Release builds still need a bundled third-party notices file. FFmpeg is not bundled. The optional model weights' license is still unclear upstream.

@@ -2,8 +2,10 @@
 
 ## Current state
 The project is licensed under MIT (`LICENSE`; declared in `backend/pyproject.toml`,
-`frontend/package.json`, and `src-tauri/Cargo.toml`). Third-party codec, dependency,
-and model-weight licenses still need review before redistribution.
+`frontend/package.json`, and `src-tauri/Cargo.toml`). The third-party license review
+(2026-12-22) is in `THIRD_PARTY_LICENSES.md`. It found no conflicts with MIT. LGPL
+libsndfile and libsoxr ship in the sidecar, and FFmpeg is not bundled. Releases still need
+a bundled notices file, which v0.1.5 builds lack. Model weights are out of scope.
 
 The top bar now includes a keyboard shortcut popover. Space toggles play/pause;
 Left/Right seeks 5 seconds; Shift+Left/Right seeks 10 seconds; M toggles the
