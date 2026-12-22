@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import uuid
@@ -61,20 +60,9 @@ def start_separation(track_id: str, method: str) -> dict | None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    async def reconcile() -> None:
-        def run() -> None:
-            from app.stems import reconcile_on_startup
-
-            for run_id in reconcile_on_startup():
-                logger.info("Reconciled interrupted separation run %s", run_id)
-
-        await asyncio.to_thread(run)
-
-    reconciliation = asyncio.create_task(reconcile())
     try:
         yield
     finally:
-        reconciliation.cancel()
         from app.stems import shutdown_active
 
         shutdown_active()
@@ -232,8 +220,9 @@ def track_cover(track_id: uuid.UUID) -> Response:
 
 @app.get("/separation-methods")
 def methods() -> dict:
-    from app.stems import separation_methods
+    from app.stems import reconcile_on_startup, separation_methods
 
+    reconcile_on_startup()
     return separation_methods()
 
 

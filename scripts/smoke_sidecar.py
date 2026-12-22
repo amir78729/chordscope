@@ -22,6 +22,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         environment = dict(os.environ, CHORDSCOPE_DATA_DIR=str(Path(temporary) / "data"))
         error_file = Path(temporary) / "stderr.txt"
+        local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         lines: queue.Queue[str] = queue.Queue()
         with error_file.open("w+", encoding="utf-8") as errors:
             process = subprocess.Popen(
@@ -52,7 +53,7 @@ def main() -> None:
                     except (ValueError, KeyError, TypeError):
                         print(f"API stdout: {line.strip()}")
                         continue
-                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as response:
+                    with local_opener.open(f"http://127.0.0.1:{port}/health", timeout=5) as response:
                         if response.status != 200 or json.load(response) != {"status": "ok"}:
                             raise RuntimeError("Packaged API health check failed")
                     print(f"Packaged API ready on port {port}; /health passed")
