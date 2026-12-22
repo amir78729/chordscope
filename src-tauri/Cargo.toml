@@ -3,6 +3,7 @@ name = "chordscope"
 version = "0.1.5"
 description = "Local-first music chord analysis"
 authors = ["ChordScope contributors"]
+license = "MIT"
 edition = "2021"
 
 [lib]

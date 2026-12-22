@@ -1,6 +1,10 @@
 # Active Context
 
 ## Current state
+The project is licensed under MIT (`LICENSE`; declared in `backend/pyproject.toml`,
+`frontend/package.json`, and `src-tauri/Cargo.toml`). Third-party codec, dependency,
+and model-weight licenses still need review before redistribution.
+
 The top bar now includes a keyboard shortcut popover. Space toggles play/pause;
 Left/Right seeks 5 seconds; Shift+Left/Right seeks 10 seconds; M toggles the
 metronome; L selects Layers; O selects Original mix; ? toggles the reference.

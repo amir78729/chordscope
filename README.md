@@ -372,4 +372,6 @@ cd frontend && npm run typecheck && npm run build
 ```
 
 ## License
-Choose a license before public distribution. Check the licenses of bundled audio codecs and dependencies before packaging.
+ChordScope is released under the [MIT License](LICENSE).
+
+The MIT License covers ChordScope's own source code only. Bundled audio codecs, third-party dependencies, and optional model weights keep their own licenses; review them before packaging or redistributing builds.
