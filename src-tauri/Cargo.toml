@@ -1,6 +1,6 @@
 [package]
 name = "chordscope"
-version = "0.1.2"
+version = "0.1.3"
 description = "Local-first music chord analysis"
 authors = ["ChordScope contributors"]
 edition = "2021"
