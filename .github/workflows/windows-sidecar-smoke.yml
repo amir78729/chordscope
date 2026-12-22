@@ -1,0 +1,21 @@
+name: Smoke test Windows sidecar
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install backend packaging dependencies
+        working-directory: backend
+        run: python -m pip install -e ".[packaging]"
+      - name: Build backend sidecar
+        run: python scripts/build_sidecar.py
+      - name: Check packaged startup
+        run: python scripts/smoke_sidecar.py src-tauri/binaries/chordscope-api-x86_64-pc-windows-msvc.exe
