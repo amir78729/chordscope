@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -12,20 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.analysis.audio import AudioAnalysisError, analyze_audio
-from app.analysis.separation import STEM_LABELS
-from app.artwork import embedded_cover
 from app.schemas import Bookmark, BookmarkInput, TimingUpdate, TrackNameUpdate
-from app.stems import (
-    MAX_MODEL_SECONDS,
-    TrackBusyError,
-    delete_song,
-    reconcile_on_startup,
-    separation_methods,
-    shutdown_active,
-    start_separation,
-    stem_state,
-)
 from app.storage import (
     data_root,
     delete_bookmark,
@@ -35,27 +23,60 @@ from app.storage import (
     list_tracks,
     rename_track,
     save_bookmark,
-    save_timing,
     save_track,
     stem_file_path,
     track_audio_path,
 )
-from app.timing import start_detection, timing_state
-from app.waveform import waveform_payload
 
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".m4a"}
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_MODEL_SECONDS = 30 * 60
+
+
+class AudioAnalysisError(Exception):
+    """Raised when an uploaded audio file cannot be analyzed."""
+
+
+def analyze_audio(path: Path) -> dict:
+    """Load the analysis stack only when an audio import needs it."""
+
+    from app.analysis.audio import AudioAnalysisError as AnalysisError
+    from app.analysis.audio import analyze_audio as run_analysis
+
+    try:
+        return run_analysis(path)
+    except AnalysisError as exc:
+        raise AudioAnalysisError(str(exc)) from exc
+
+
+def start_separation(track_id: str, method: str) -> dict | None:
+    """Load separation dependencies only when a separation job is requested."""
+
+    from app.stems import start_separation as queue_separation
+
+    return queue_separation(track_id, method)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    for run_id in reconcile_on_startup():
-        logger.info("Reconciled interrupted separation run %s", run_id)
+    async def reconcile() -> None:
+        def run() -> None:
+            from app.stems import reconcile_on_startup
+
+            for run_id in reconcile_on_startup():
+                logger.info("Reconciled interrupted separation run %s", run_id)
+
+        await asyncio.to_thread(run)
+
+    reconciliation = asyncio.create_task(reconcile())
     try:
         yield
     finally:
+        reconciliation.cancel()
+        from app.stems import shutdown_active
+
         shutdown_active()
 
 
@@ -96,6 +117,8 @@ def track_detail(track_id: str) -> dict:
 
 @app.delete("/tracks/{track_id}", status_code=204)
 def remove_track(track_id: uuid.UUID) -> Response:
+    from app.stems import TrackBusyError, delete_song
+
     try:
         deleted = delete_song(str(track_id))
     except TrackBusyError as exc:
@@ -116,6 +139,8 @@ def remove_track(track_id: uuid.UUID) -> Response:
 
 @app.put("/tracks/{track_id}/timing")
 def update_timing(track_id: uuid.UUID, update: TimingUpdate) -> dict:
+    from app.storage import save_timing
+
     if not save_timing(str(track_id), update.bpm_override, update.offset_ms):
         raise HTTPException(status_code=404, detail="Track not found")
     return track_detail(str(track_id))
@@ -165,6 +190,8 @@ def remove_bookmark(track_id: uuid.UUID, bookmark_id: uuid.UUID) -> Response:
 
 @app.get("/tracks/{track_id}/timing/detection")
 def alignment_state(track_id: uuid.UUID) -> dict:
+    from app.timing import timing_state
+
     state = timing_state(str(track_id))
     if state is None:
         raise HTTPException(status_code=404, detail="Track not found")
@@ -173,6 +200,8 @@ def alignment_state(track_id: uuid.UUID) -> dict:
 
 @app.post("/tracks/{track_id}/timing/detection", status_code=202)
 def detect_alignment(track_id: uuid.UUID) -> dict:
+    from app.timing import start_detection
+
     try:
         state = start_detection(str(track_id))
     except RuntimeError as exc:
@@ -184,6 +213,8 @@ def detect_alignment(track_id: uuid.UUID) -> dict:
 
 @app.get("/tracks/{track_id}/cover")
 def track_cover(track_id: uuid.UUID) -> Response:
+    from app.artwork import embedded_cover
+
     source = track_audio_path(str(track_id))
     if source is None or not source.is_file():
         raise HTTPException(status_code=404, detail="Cover not found")
@@ -201,11 +232,15 @@ def track_cover(track_id: uuid.UUID) -> Response:
 
 @app.get("/separation-methods")
 def methods() -> dict:
+    from app.stems import separation_methods
+
     return separation_methods()
 
 
 @app.get("/tracks/{track_id}/stems")
 def track_stems(track_id: str, method: str = Query("dsp")) -> dict:
+    from app.stems import stem_state
+
     if get_track(track_id) is None:
         raise HTTPException(status_code=404, detail="Track not found")
     try:
@@ -216,6 +251,8 @@ def track_stems(track_id: str, method: str = Query("dsp")) -> dict:
 
 @app.post("/tracks/{track_id}/stems", status_code=202)
 def separate_track(track_id: str, method: str = Query("dsp")) -> dict:
+    from app.stems import start_separation
+
     try:
         state = start_separation(track_id, method)
     except ValueError as exc:
@@ -252,6 +289,8 @@ def stem_set_file(
 
 @app.get("/stems/{track_id}/sets/{set_id}/{stem_id}/waveform")
 def stem_set_waveform(track_id: str, set_id: str, stem_id: str) -> dict:
+    from app.waveform import waveform_payload
+
     path = stem_file_path(track_id, set_id, stem_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Stem not found")
@@ -272,6 +311,8 @@ def _stem_response(path: Path, track_id: str, stem_id: str, download: bool) -> F
     track = get_track(track_id)
     base = Path(track["original_name"]).stem if track else track_id
     clean = _UNSAFE_FILENAME.sub("_", base).strip(" .")[:80] or "track"
+    from app.analysis.separation import STEM_LABELS
+
     label = STEM_LABELS.get(stem_id, stem_id.title())
     return FileResponse(
         path,
