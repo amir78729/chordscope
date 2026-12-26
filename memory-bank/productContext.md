@@ -18,6 +18,8 @@ A single user runs ChordScope locally, imports a complete song, and explores whe
 - Make local-only storage visible in the interface.
 - Show analysis uncertainty; confidence is a heuristic, not a calibrated probability.
 - Present separated layers as DSP estimates with bleed between parts; never imply studio-grade stems.
+- AI layers (optional local HTDemucs) show per-layer heuristic confidence from
+  loudness and frequency range; instruments without evidence are omitted.
 - Preserve the source audio unchanged.
 - Layer preparation is required for playback. Failed imports retain their local
   song for retry; no automatic fallback to original-only playback. Existing songs

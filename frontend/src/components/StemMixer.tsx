@@ -10,14 +10,21 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import type { StemState } from '../types';
+import type { SeparationMethodId, StemState } from '../types';
 import type { PlaybackMode } from '../hooks/useStemPlayback';
 import StemLayer from './StemLayer';
 
 const eyebrow = 'font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground';
 
+const METHODS: { id: SeparationMethodId; label: string }[] = [
+  { id: 'dsp', label: 'DSP' },
+  { id: 'htdemucs', label: 'AI' },
+];
+
 type StemMixerProps = {
   state: StemState | null;
+  method: SeparationMethodId;
+  onMethodChange: (method: SeparationMethodId) => void;
   mode: PlaybackMode;
   muted: Record<string, boolean>;
   volumes: Record<string, number>;
@@ -34,6 +41,8 @@ type StemMixerProps = {
 
 export default function StemMixer({
   state,
+  method,
+  onMethodChange,
   mode,
   muted,
   volumes,
@@ -106,12 +115,33 @@ export default function StemMixer({
               {status === 'queued' ? 'Queued' : 'Separating'}
             </Badge>
           ) : (
-            <Badge variant="outline" className="font-normal">DSP estimate</Badge>
+            <Badge variant="outline" className="font-normal">{method === 'htdemucs' ? 'AI estimate' : 'DSP estimate'}</Badge>
           )}
         </CardAction>
       </CardHeader>
 
       <CardContent className="space-y-5 pt-5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="group" aria-label="Layer extraction method" className="inline-flex rounded-lg border bg-muted/40 p-1">
+            {METHODS.map((item) => (
+              <Button
+                key={item.id}
+                size="sm"
+                variant={method === item.id ? 'secondary' : 'ghost'}
+                aria-pressed={method === item.id}
+                onClick={() => onMethodChange(item.id)}
+              >
+                {item.label}
+              </Button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {method === 'htdemucs'
+              ? 'A local model separates the song; frequency analysis decides which instruments are present.'
+              : 'Fast signal-processing estimate that works without any model.'}
+          </p>
+        </div>
+
         {status === 'loading' && (
           <p className="text-sm text-muted-foreground">Checking for saved layers…</p>
         )}
@@ -152,8 +182,14 @@ export default function StemMixer({
             <p className="text-sm text-muted-foreground">
               {state?.error ?? 'This separation method is not configured.'}
             </p>
-            <p className="text-xs text-muted-foreground">Your imported song is kept. Retry to prepare its instrument layers for playback.</p>
-            <Button variant="outline" onClick={onSeparate} disabled={starting}><Layers /> Retry layers</Button>
+            {method === 'htdemucs' ? (
+              <Button variant="outline" onClick={() => onMethodChange('dsp')}><Layers /> Use DSP layers</Button>
+            ) : (
+              <>
+                <p className="text-xs text-muted-foreground">Your imported song is kept. Retry to prepare its instrument layers for playback.</p>
+                <Button variant="outline" onClick={onSeparate} disabled={starting}><Layers /> Retry layers</Button>
+              </>
+            )}
             {state?.available_sets.length ? (
               <p className="text-xs text-muted-foreground">Saved layer sets remain available to play.</p>
             ) : null}
@@ -231,7 +267,9 @@ export default function StemMixer({
 
             <div className="space-y-1">
               <p className="text-xs leading-relaxed text-muted-foreground">
-                DSP layers are estimates, not isolated studio stems. Expect remaining bleed, missing detail, and artifacts.
+                {method === 'htdemucs'
+                  ? 'AI layers are estimates, not isolated studio stems. Confidence is a heuristic from loudness and frequency range, not a probability; instruments without clear evidence are omitted.'
+                  : 'DSP layers are estimates, not isolated studio stems. Expect remaining bleed, missing detail, and artifacts.'}
               </p>
               <p className="text-xs leading-relaxed text-muted-foreground">
                 Downloads are the stored lossless WAV files — served directly, never re-encoded.

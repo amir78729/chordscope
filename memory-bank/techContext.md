@@ -32,6 +32,13 @@
 - Cached results: `stems/<track-id>/{vocals,drums,bass,other}.wav` and `manifest.json`.
 - Layer downloads reuse the existing stem media URL with `?download=1`. The API serves the stored WAV byte-for-byte with `Content-Disposition: attachment` and a sanitized `<song> - <layer>.wav` filename; no transcoding is involved.
 
+## AI layers evidence
+- `app/analysis/layer_evidence.py` (backend env: librosa/NumPy) scores HTDemucs
+  outputs after the worker finishes; the worker env stays model-only. Bands (Hz):
+  bass 30–300, vocals 150–5000, guitar 80–5000, piano 27–4200, drums/other broadband.
+- Decodes each layer at 11.025 kHz mono sequentially to bound memory (~80 MB per
+  30-minute layer at a time).
+
 ## Planned local model prototype (not installed)
 - Design artifacts: `specs/001-local-model-separation/`. Approved scope is optional private pretrained separation only; musical analysis stays in the unchanged backend environment.
 - Candidate: official Demucs 4.1.0 / single HTDemucs safetensors, explicit checksum-pinned installation and direct local loading; no inference-time model download. Code is MIT; upstream explicitly leaves weight licensing unclear, so distribution is not cleared.

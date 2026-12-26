@@ -70,6 +70,10 @@ class StemFile(BaseModel):
     label: str
     file: str
     url: str
+    # AI layers only: heuristic frequency evidence, not calibrated probabilities.
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    presence: float | None = Field(default=None, ge=0, le=1)
+    band_fit: float | None = Field(default=None, ge=0, le=1)
 
     @field_validator("id")
     @classmethod

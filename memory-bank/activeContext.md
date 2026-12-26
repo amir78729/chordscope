@@ -1,6 +1,22 @@
 # Active Context
 
 ## Current state
+AI layers mode (owner-approved 2026-12-26): the Instrument layers card has a
+DSP/AI method switch (session state, DSP default; imports still auto-queue DSP).
+AI uses the existing isolated HTDemucs 6-source worker; the backend then scores
+each output with `app/analysis/layer_evidence.py` (librosa STFT at 11.025 kHz
+mono, one file at a time): presence from RMS vs the loudest layer (−40 dB floor)
+× in-band energy fraction per instrument. Layers with band fit < 0.35 are
+omitted (never all); kept entries persist `confidence` (capped 0.95),
+`presence`, and `band_fit` in the set manifest and show per layer in the UI.
+Separator version is `htdemucs6s-evidence-2`, so older model sets are retained
+but not reused. AI is available only with the worker interpreter and verified
+weights (hash cached by size/mtime); otherwise it reports unavailable with a
+"Use DSP layers" action. Validation: backend 109 passed (6 new), Ruff clean,
+frontend typecheck/build/6 tests pass; one real 8 s synthetic HTDemucs run
+produced drums/bass/other with confidence. Real-song accuracy and the band
+thresholds are uncalibrated; drums/other confidence is mostly presence-based.
+
 The project is licensed under MIT (`LICENSE`; declared in `backend/pyproject.toml`,
 `frontend/package.json`, and `src-tauri/Cargo.toml`). The third-party license review
 (2026-12-22) is in `THIRD_PARTY_LICENSES.md`. It found no conflicts with MIT. LGPL

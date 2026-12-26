@@ -76,6 +76,18 @@ can introduce artifacts. Large recordings can take substantial CPU time and seve
 GB of disk space; admission checks estimated output space before inference, and the
 worker retains its memory/time limits. The output timeout scales with song length.
 
+#### AI layers mode
+
+The Instrument layers card has a **DSP / AI** method switch. DSP remains the
+default and is prepared automatically on import. **AI** runs the local HTDemucs
+model (vocals, drums, bass, guitar, piano, other), then the backend checks each
+output with librosa: loudness relative to the loudest layer, and the fraction of
+spectral energy inside that instrument's usual range. Layers with mostly
+out-of-range energy (bleed) are omitted; each kept layer shows a confidence that
+is a heuristic, not a calibrated probability. Without the worker interpreter and
+verified weights, AI shows as unavailable and DSP keeps working. Nothing is
+downloaded automatically.
+
 #### Local model setup
 
 The worker is intentionally separate from the analysis environment so chord, key and

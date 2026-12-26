@@ -30,7 +30,7 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/s
 import { Slider } from '@/components/ui/slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover';
-import type { StemState, Track } from './types';
+import type { SeparationMethodId, StemState, Track } from './types';
 
 const eyebrow = 'font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground';
 
@@ -56,6 +56,7 @@ export default function App({ trackId }: { trackId?: string }) {
   const [stemState, setStemState] = useState<StemState | null>(null);
   const [stemStarting, setStemStarting] = useState(false);
   const [stemRefresh, setStemRefresh] = useState(0);
+  const [method, setMethod] = useState<SeparationMethodId>('dsp');
   const [deleting, setDeleting] = useState(false);
   const deletion = useRef<AbortController | null>(null);
   const waveContainer = useRef<HTMLDivElement>(null);
@@ -177,7 +178,7 @@ export default function App({ trackId }: { trackId?: string }) {
 
   useEffect(() => {
     setStemState(null);
-  }, [selected?.id]);
+  }, [selected?.id, method]);
 
   useEffect(() => {
     const trackId = selected?.id;
@@ -187,9 +188,9 @@ export default function App({ trackId }: { trackId?: string }) {
 
     async function check() {
       try {
-        let next = await getStemState(trackId!);
+        let next = await getStemState(trackId!, method);
         if (cancelled) return;
-        if (next.status === 'idle') next = await startStemSeparation(trackId!);
+        if (next.status === 'idle') next = await startStemSeparation(trackId!, method);
         if (cancelled) return;
         setStemState(next);
         if (next.status === 'processing' || next.status === 'queued') {
@@ -205,7 +206,7 @@ export default function App({ trackId }: { trackId?: string }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [selected?.id, stemRefresh]);
+  }, [selected?.id, stemRefresh, method]);
 
   async function handleUpload(file?: File) {
     if (!file) return;
@@ -222,7 +223,7 @@ export default function App({ trackId }: { trackId?: string }) {
     if (!selected || deletion.current) return;
     setStemStarting(true); setError('');
     try {
-      const next = await startStemSeparation(selected.id);
+      const next = await startStemSeparation(selected.id, method);
       setStemState(next);
       if (next.status === 'processing' || next.status === 'queued') setStemRefresh((value) => value + 1);
     } catch (err) {
@@ -230,6 +231,14 @@ export default function App({ trackId }: { trackId?: string }) {
     } finally {
       setStemStarting(false);
     }
+  }
+
+  function changeMethod(next: SeparationMethodId) {
+    if (next === method) return;
+    // The current layer set is about to be replaced; stop rather than play a silent clock.
+    wave.current?.pause();
+    stemPlayback.pauseStems();
+    setMethod(next);
   }
 
   async function removeSong(track: Track | null = selected) {
@@ -521,6 +530,8 @@ export default function App({ trackId }: { trackId?: string }) {
 
               <StemMixer
                 state={stemState}
+                method={method}
+                onMethodChange={changeMethod}
                 mode={stemPlayback.mode}
                 muted={stemPlayback.muted}
                 volumes={stemPlayback.volumes}

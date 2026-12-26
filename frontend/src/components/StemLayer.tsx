@@ -127,6 +127,14 @@ export default function StemLayer({
 
       <div className="min-w-0 md:col-start-2 md:row-start-1">
         <p className="truncate text-sm font-medium">{stem.label}</p>
+        {typeof stem.confidence === 'number' && (
+          <p
+            className="text-xs tabular-nums text-muted-foreground"
+            title="Heuristic from model output, loudness, and frequency range; not a calibrated probability."
+          >
+            {Math.round(stem.confidence * 100)}% confidence
+          </p>
+        )}
       </div>
 
       <div className="col-span-1 min-w-0 md:col-start-3 md:row-span-2 md:row-start-1">

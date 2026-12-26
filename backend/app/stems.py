@@ -15,6 +15,7 @@ from typing import Any
 
 import soundfile as sf
 
+from app.analysis.layer_evidence import retained_layers, score_layer_files
 from app.analysis.separation import (
     SEPARATOR_VERSION,
     STEM_LABELS,
@@ -23,7 +24,7 @@ from app.analysis.separation import (
     separate_stems,
 )
 from app.schemas import validate_method
-from app.separation.assets import MODEL_IDENTITY
+from app.separation.assets import ASSET_NAME, MODEL_IDENTITY, asset_dir, verify_asset
 from app.separation.protocol import is_valid_stem_id
 from app.separation.supervision import (
     WorkerTerminated,
@@ -51,8 +52,14 @@ logger = logging.getLogger(__name__)
 MAX_SEPARATION_SECONDS = 600
 MAX_MODEL_SECONDS = 1800
 MAX_WORKER_RSS_BYTES = 6 * 1024**3
-MODEL_SEPARATOR_VERSION = "htdemucs6s-local-1"
+MODEL_SEPARATOR_VERSION = "htdemucs6s-evidence-2"
+MODEL_LABEL = "AI layers (local HTDemucs)"
+MODEL_UNAVAILABLE = (
+    "The local AI model is not installed. Install the HTDemucs worker and its verified "
+    "weights to use AI layers; DSP layers remain available."
+)
 _lock = threading.Lock()
+_asset_cache: tuple[tuple[int, int], bool] | None = None
 _jobs: dict[tuple[str, str], dict[str, Any]] = {}
 _active: tuple[str, str] | None = None
 _stopping = False
@@ -61,9 +68,7 @@ _stopping = False
 def separation_methods() -> dict[str, Any]:
     """Report method capabilities without importing a model or downloading assets."""
 
-    configured = os.environ.get("CHORDSCOPE_MODEL_PYTHON")
-    worker = Path(configured).expanduser() if configured else None
-    available = bool(worker and worker.is_file())
+    available = _candidate_available()
     return {
         "methods": [
             {
@@ -78,16 +83,11 @@ def separation_methods() -> dict[str, Any]:
             },
             {
                 "id": "htdemucs",
-                "label": "Local model estimate (prototype)",
+                "label": MODEL_LABEL,
                 "availability": "available" if available else "unavailable",
                 "reason": None
                 if available
-                else {
-                    "code": "worker_missing",
-                    "message": (
-                        "Configure the isolated local model worker before using this prototype."
-                    ),
-                },
+                else {"code": "worker_missing", "message": MODEL_UNAVAILABLE},
                 "separator_version": MODEL_SEPARATOR_VERSION,
                 "sample_rate": 44100,
                 "max_duration_seconds": MAX_MODEL_SECONDS,
@@ -150,7 +150,7 @@ def stem_state(track_id: str, method_id: str = "dsp") -> dict[str, Any]:
         return _state(
             "unavailable",
             method_id=method_id,
-            error="The local model worker is not configured.",
+            error=MODEL_UNAVAILABLE,
             error_code="worker_missing",
             available_sets=sets,
         )
@@ -421,6 +421,8 @@ def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
         )
     if not entries:
         raise StemSeparationError("The local model worker did not produce any layers.")
+    _set_job(track_id, "htdemucs", stage="verifying", progress=0.9)
+    entries = _apply_frequency_evidence(entries, request.parent / "output")
     identity = {
         "source_sha256": before_hash,
         "method_id": "htdemucs",
@@ -444,7 +446,7 @@ def _run_candidate(track_id: str, source: Path, run_id: str) -> None:
         "set_id": set_id,
         "track_id": track_id,
         "method_id": "htdemucs",
-        "label": "Local model estimate (prototype)",
+        "label": MODEL_LABEL,
         "source_sha256": before_hash,
         "separator_version": MODEL_SEPARATOR_VERSION,
         "settings": identity["settings"],
@@ -536,9 +538,36 @@ def _decode_for_model(source: Path, job_dir: Path) -> tuple[Path, int]:
     return source, int(info.frames)
 
 
+def _apply_frequency_evidence(entries: list[dict[str, Any]], output: Path) -> list[dict[str, Any]]:
+    """Drop layers whose energy lies outside their instrument range; attach confidence."""
+
+    try:
+        evidence = score_layer_files({entry["id"]: output / entry["file"] for entry in entries})
+    except Exception as exc:  # librosa surfaces different decoder errors per backend
+        raise StemSeparationError("Could not analyze the frequencies of the AI layers.") from exc
+    kept = set(retained_layers(evidence))
+    return [{**entry, **evidence[entry["id"]]} for entry in entries if entry["id"] in kept]
+
+
 def _candidate_available() -> bool:
+    """The AI method needs the isolated worker interpreter and verified local weights."""
+
     configured = os.environ.get("CHORDSCOPE_MODEL_PYTHON")
-    return bool(configured and Path(configured).expanduser().is_file())
+    return bool(configured and Path(configured).expanduser().is_file()) and _asset_verified()
+
+
+def _asset_verified() -> bool:
+    """Hash the weights once per file version; state is polled frequently."""
+
+    global _asset_cache
+    try:
+        stat = (asset_dir() / ASSET_NAME).stat()
+    except OSError:
+        return False
+    key = (stat.st_size, stat.st_mtime_ns)
+    if _asset_cache is None or _asset_cache[0] != key:
+        _asset_cache = (key, verify_asset() is not None)
+    return _asset_cache[1]
 
 
 def _set_job(track_id: str, method_id: str, *, stage: str, progress: float | None) -> None:

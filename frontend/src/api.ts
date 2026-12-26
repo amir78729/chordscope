@@ -1,4 +1,4 @@
-import type { Bookmark, BookmarkInput, StemState, StemWaveform, TimingDetection, Track } from './types';
+import type { Bookmark, BookmarkInput, SeparationMethodId, StemState, StemWaveform, TimingDetection, Track } from './types';
 
 let API = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:9477';
 
@@ -92,16 +92,14 @@ export async function uploadTrack(file: File): Promise<Track> {
   return response.json() as Promise<Track>;
 }
 
-// DSP is bundled with the desktop release and works on a clean install. The
-// optional local model is still exposed by the backend for development.
-const DEFAULT_SEPARATION_METHOD = 'dsp';
-
-export async function getStemState(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${DEFAULT_SEPARATION_METHOD}`);
+// DSP is bundled with the desktop release and works on a clean install. AI
+// layers need the separately installed local HTDemucs worker and weights.
+export async function getStemState(trackId: string, method: SeparationMethodId = 'dsp'): Promise<StemState> {
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${method}`);
 }
 
-export async function startStemSeparation(trackId: string): Promise<StemState> {
-  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${DEFAULT_SEPARATION_METHOD}`, { method: 'POST' });
+export async function startStemSeparation(trackId: string, method: SeparationMethodId = 'dsp'): Promise<StemState> {
+  return stemRequest(`/tracks/${encodeURIComponent(trackId)}/stems?method=${method}`, { method: 'POST' });
 }
 
 async function stemRequest(path: string, init?: RequestInit): Promise<StemState> {

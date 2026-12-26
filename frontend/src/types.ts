@@ -15,7 +15,11 @@ export type TimingDetection = {
   status: 'idle' | 'processing' | 'ready' | 'failed'; error: string | null; track: Track;
 };
 
-export type Stem = { id: string; label: string; file: string; url: string };
+export type Stem = {
+  id: string; label: string; file: string; url: string;
+  /** AI layers only: heuristic from model output and frequency evidence, not a calibrated probability. */
+  confidence?: number | null;
+};
 export type SeparationMethodId = 'dsp' | 'htdemucs';
 export type StemStatus = 'unavailable' | 'idle' | 'queued' | 'processing' | 'ready' | 'failed';
 export type StemSet = {
