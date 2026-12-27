@@ -1,6 +1,6 @@
 [package]
 name = "chordscope"
-version = "0.1.5"
+version = "0.1.6"
 description = "Local-first music chord analysis"
 authors = ["ChordScope contributors"]
 license = "MIT"

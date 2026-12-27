@@ -1,8 +1,7 @@
 # Active Context
 
 ## Current state
-Windows import deadlock fixed (2026-12-27, branch `diag/windows-import-smoke`, not yet
-released). On Windows, the packaged v0.1.5 API hung forever on the first import ("Analyzing
+Windows import deadlock fixed (2026-12-27, released as v0.1.6). On Windows, the packaged v0.1.5 API hung forever on the first import ("Analyzing
 track…"). The cause was the desktop owner-watch thread's blocking stdin read: it held a CRT
 lock that OpenBLAS DLL initialization (first NumPy import) waited on. `app/desktop.py` now
 polls the pipe with `PeekNamedPipe` on Windows. `scripts/smoke_sidecar.py`, which the release
