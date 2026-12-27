@@ -8,10 +8,33 @@ import os
 import socket
 import sys
 import threading
+import time
 from collections.abc import Sequence
 
 import psutil
 import uvicorn
+
+_ERROR_BROKEN_PIPE = 109
+
+
+def wait_for_owner_exit() -> None:
+    """Return when the desktop shell closes the stdin pipe."""
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        # A blocking stdin read holds a C runtime lock on Windows. DLL initialization
+        # (OpenBLAS, on the first NumPy import) waits for it and deadlocks analysis.
+        handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        while True:
+            try:
+                _winapi.PeekNamedPipe(handle, 0)
+            except OSError as error:
+                if getattr(error, "winerror", None) == _ERROR_BROKEN_PIPE:
+                    return
+                break  # Not a pipe, such as a console during manual runs.
+            time.sleep(0.25)
+    sys.stdin.buffer.read()
 
 
 def stop_children(children: Sequence[psutil.Process]) -> None:
@@ -72,7 +95,7 @@ def main() -> None:
 
         def watch_owner() -> None:
             # EOF covers both normal window close and a crashed/killed wrapper.
-            sys.stdin.buffer.read()
+            wait_for_owner_exit()
             children.extend(psutil.Process().children(recursive=True))
             loop.call_soon_threadsafe(setattr, server, "should_exit", True)
             # A synchronous upload can block the API event loop. Bound shutdown.

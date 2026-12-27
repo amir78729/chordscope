@@ -14,6 +14,34 @@ import urllib.request
 from pathlib import Path
 
 
+def check_import(opener: urllib.request.OpenerDirector, port: int, temporary: Path) -> None:
+    """Import a generated MP3 the way the desktop UI does, without relying on FFmpeg."""
+    import numpy as np
+    import soundfile as sf
+
+    sample_rate = 44100
+    seconds = np.arange(20 * sample_rate) / sample_rate
+    tone = 0.2 * np.sin(2 * np.pi * 220 * seconds) * (np.sin(2 * np.pi * 2 * seconds) > 0)
+    song = temporary / "smoke.mp3"
+    sf.write(song, tone.astype(np.float32), sample_rate, format="MP3")
+
+    boundary = "chordscope-smoke"
+    body = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"smoke.mp3\"\r\n"
+        "Content-Type: audio/mpeg\r\n\r\n"
+    ).encode() + song.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/tracks",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    started = time.monotonic()
+    with opener.open(request, timeout=300) as response:
+        track = json.load(response)
+    print(f"MP3 import analyzed in {time.monotonic() - started:.1f}s: bpm={track['bpm']}")
+
+
 def main() -> None:
     executable = Path(sys.argv[1]).resolve()
     if not executable.is_file():
@@ -57,6 +85,14 @@ def main() -> None:
                         if response.status != 200 or json.load(response) != {"status": "ok"}:
                             raise RuntimeError("Packaged API health check failed")
                     print(f"Packaged API ready on port {port}; /health passed")
+                    check_import(local_opener, port, Path(temporary))
+                    assert process.stdin is not None
+                    process.stdin.close()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired as exc:
+                        raise RuntimeError("Packaged API ignored its closed stdin pipe") from exc
+                    print("Packaged API exited after its stdin pipe closed")
                     return
                 raise TimeoutError("Packaged API did not become ready in 65 seconds")
             except Exception:

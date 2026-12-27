@@ -1,6 +1,15 @@
 # Active Context
 
 ## Current state
+Windows import deadlock fixed (2026-12-27, branch `diag/windows-import-smoke`, not yet
+released). On Windows, the packaged v0.1.5 API hung forever on the first import ("Analyzing
+track…"). The cause was the desktop owner-watch thread's blocking stdin read: it held a CRT
+lock that OpenBLAS DLL initialization (first NumPy import) waited on. `app/desktop.py` now
+polls the pipe with `PeekNamedPipe` on Windows. `scripts/smoke_sidecar.py`, which the release
+workflow runs on Windows, now imports a generated MP3 and checks that the API exits when the
+pipe closes. Windows CI: import analyzed in 29 s, clean exit. Before the fix it timed out after
+300 s.
+
 AI layers mode (owner-approved 2026-12-26): the Instrument layers card has a
 DSP/AI method switch (session state, DSP default; imports still auto-queue DSP).
 AI uses the existing isolated HTDemucs 6-source worker; the backend then scores
